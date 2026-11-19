@@ -1,0 +1,9 @@
+state.db*
+clips/
+_frames/
+work/
+recordings/
+.venv/
+__pycache__/
+*.env
+secrets*

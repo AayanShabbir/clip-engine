@@ -1,0 +1,18 @@
+[Unit]
+Description=stream-clipper live chat-spike watcher (IRC spikes -> ring buffer -> clips)
+After=network-online.target
+
+[Service]
+EnvironmentFile=/home/zapitking/.hermes/profiles/engineer/.env
+EnvironmentFile=/home/zapitking/.config/gta-clipper/secrets.env
+Environment=LLM_BASE_URL=https://opencode.ai/zen/go/v1
+Environment=LLM_MODEL=glm-5.3-flash
+Environment=PYTHONPATH=/home/zapitking/code/clip-engine
+Environment=LD_LIBRARY_PATH=/home/zapitking/code/gta-clipper/.venv/lib/python3.12/site-packages/nvidia/cublas/lib:/home/zapitking/code/gta-clipper/.venv/lib/python3.12/site-packages/nvidia/cudnn/lib
+ExecStart=/home/zapitking/code/gta-clipper/.venv/bin/python -m clip_engine live
+WorkingDirectory=/home/zapitking/code/clip-engine
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,14 @@
+[Unit]
+Description=stream-clipper queue step (veto expiry -> Cloudinary -> Buffer, 2-min loop)
+After=network-online.target
+
+[Service]
+EnvironmentFile=/home/zapitking/.config/gta-clipper/secrets.env
+Environment=PYTHONPATH=/home/zapitking/code/clip-engine
+ExecStart=/usr/bin/python3 -u -m sc.queue
+WorkingDirectory=/home/zapitking/code/clip-engine
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target
