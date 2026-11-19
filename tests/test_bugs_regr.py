@@ -113,8 +113,9 @@ def test_render_split_small_facecam_even_dims(tmp_path, monkeypatch):
     monkeypatch.setattr(edit.subprocess, "run", run_ff)
     edit.render(str(src), str(out), 0.0, 3.0, words, "split", box, "kaicenat")
     vf = cmd["vf"]
-    assert "force_original_aspect_ratio=increase" in vf
-    assert f"crop=1080:{1920 - int(1920 * edit.config.SPLIT_FACE_FRAC)}" in vf
+    assert "force_original_aspect_ratio=increase" not in vf
+    # gameplay crop is even-dimension, zoom-capped, HUD-safe (y starts at top 10%)
+    assert "crop=806:832:556:108" in vf
     crop = vf.split("crop=")[1].split(":")[0]
     assert int(crop) % 2 == 0
 

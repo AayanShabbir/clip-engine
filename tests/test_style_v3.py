@@ -273,47 +273,91 @@ def test_qa_fail_non_panel_letters_dropped(pipeline, monkeypatch):
     assert _posts(con) == 0
 
 
-def test_bottom_panel_is_gameplay_not_blur(tmp_path):
-    """v3 render fix: the bottom panel must show the SHARP gameplay area
-    cropped below the facecam region, not a blurred/whole-frame copy."""
+def test_gameplay_window_center_square_zoom_capped():
+    """Marked center square stays fully visible; zoom <= 1.35."""
+    from clip_engine.edit import layout as facecam
+    face_h = int(config.H * config.SPLIT_FACE_FRAC)
+    game_h = config.H - face_h
+    box = {"x": 0.05, "y": 0.05, "w": 0.12, "h": 0.18}  # corner overlay
+    fx, fy, fw, fh = facecam.expand_to_crop(box, 1920, 1080, config.W / face_h)
+    win = facecam.gameplay_window(1920, 1080, (fx, fy, fw, fh), config.W, game_h)
+    assert win is not None
+    x, y, w, h = win
+    zoom = max(config.W / w, game_h / h)
+    assert zoom <= config.MAX_GAME_ZOOM + 1e-6
+    # 200px square centred on 1920x1080
+    assert x <= 860 and x + w >= 1060
+    assert y <= 440 and y + h >= 640
+
+
+def test_gameplay_window_none_when_one_camera():
+    from clip_engine.edit import layout as facecam
+    face_h = int(config.H * config.SPLIT_FACE_FRAC)
+    game_h = config.H - face_h
+    win = facecam.gameplay_window(1920, 1080, (0, 0, 1920, 1080),
+                                  config.W, game_h)
+    assert win is None
+
+
+def test_bottom_panel_center_square_visible(tmp_path):
+    """Rendered bottom panel shows the marked center square, zoom <= 1.35."""
     import subprocess
     from PIL import Image
+    from clip_engine.edit import layout as facecam
     src = str(tmp_path / "src.mp4")
-    # synthetic source: red facecam band (top 600px), green gameplay below,
-    # a white marker line inside the gameplay area
+    # green gameplay, red facecam corner, white 160x160 square at centre
     r = subprocess.run(
         ["ffmpeg", "-y", "-f", "lavfi",
          "-i", "color=c=green:s=1920x1080:d=2:r=30,"
-               "drawbox=x=0:y=0:w=1920:h=600:color=red:t=fill,"
-               "drawbox=x=0:y=790:w=1920:h=12:color=white:t=fill",
+               "drawbox=x=0:y=0:w=320:h=180:color=red:t=fill,"
+               "drawbox=x=880:y=460:w=160:h=160:color=white:t=fill",
          "-c:v", "libx264", "-pix_fmt", "yuv420p", src],
         capture_output=True, text=True)
     assert r.returncode == 0, r.stderr[-500:]
+    box = {"x": 0.02, "y": 0.02, "w": 0.12, "h": 0.14}
     out = str(tmp_path / "out.mp4")
-    edit.render(src, out, 0.0, 1.5, [], "split",
-                {"x": 0.2, "y": 0.1, "w": 0.3, "h": 0.25}, "chan")
+    words = [{"start": 0.0, "end": 1.0, "word": "yo", "prob": 0.9}]
+    edit.render(src, out, 0.0, 1.5, words, "split", box, "chan")
     frame = str(tmp_path / "f.png")
     r = subprocess.run(["ffmpeg", "-y", "-ss", "0.5", "-i", out,
                         "-frames:v", "1", frame], capture_output=True)
     assert r.returncode == 0, r.stderr[-300:]
     img = Image.open(frame).convert("RGB")
+    face_h = int(config.H * config.SPLIT_FACE_FRAC)
+    game_h = config.H - face_h
+    fx, fy, fw, fh = facecam.expand_to_crop(box, 1920, 1080, config.W / face_h)
+    gx, gy, gw, gh = facecam.gameplay_window(
+        1920, 1080, (fx, fy, fw, fh), config.W, game_h)
+    zoom = max(config.W / gw, game_h / gh)
+    assert zoom <= config.MAX_GAME_ZOOM + 1e-6
+    # map the source square into the bottom panel
+    sx0, sy0, sx1, sy1 = 880, 460, 1040, 620
+    def map_pt(sx, sy):
+        ox = int((sx - gx) * config.W / gw)
+        oy = face_h + int((sy - gy) * game_h / gh)
+        return ox, oy
+    p0, p1 = map_pt(sx0, sy0), map_pt(sx1, sy1)
+    # inset a few pixels so compression ringing does not fail the check
+    x0, y0 = p0[0] + 8, p0[1] + 8
+    x1, y1 = p1[0] - 8, p1[1] - 8
+    assert 0 <= x0 < x1 < 1080
+    assert face_h <= y0 < y1 < 1920
+    whites = 0
+    total = 0
+    for y in range(y0, y1, 4):
+        for x in range(x0, x1, 4):
+            r_, g_, b_ = img.getpixel((x, y))
+            total += 1
+            if min(r_, g_, b_) > 180:
+                whites += 1
+    assert whites / max(total, 1) > 0.7, (whites, total, p0, p1)
 
-    def px(x, y):
-        return tuple(img.getpixel((x, y)))
 
-    # top panel = the facecam area (red)
-    top = px(540, 300)
-    assert top[0] > 140 and top[1] < 90, top
-    # bottom panel = the gameplay area (green) across its full width:
-    # centre and both edges, no red blend from a blurred copy
-    for x, y in ((540, 1500), (40, 1700), (1040, 1700), (540, 900)):
-        p = px(x, y)
-        assert p[1] > 90 and p[0] < 90, (x, y, p)
-    # the gameplay marker survived (sharp, in the bottom panel)
-    whites = sum(1 for x in range(0, 1080, 4) for y in range(806, 1920, 4)
-                 if min(px(x, y)) > 190)
-    assert whites > 5, "gameplay marker missing in bottom panel"
-    # no red facecam colour may leak into the gameplay panel
-    reds = sum(1 for x in range(0, 1080, 8) for y in range(846, 1920, 8)
-               if px(x, y)[0] > 140 and px(x, y)[1] < 90)
-    assert reds == 0, f"{reds} red pixels leaked into the gameplay panel"
+def test_no_gameplay_dropped(pipeline, monkeypatch):
+    con, src = pipeline
+    monkeypatch.setattr(run.edit, "render",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            run.edit.NoGameplay("no gameplay")))
+    assert not run.process_one(con, dict(CLIP), [], src=src)
+    assert _clip_row(con)["reason"] == "no gameplay"
+    assert _posts(con) == 0

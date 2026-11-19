@@ -298,6 +298,12 @@ def render_one(con, clip_row, accounts, src=None):
                                     streamer, hook=hook,
                                     credit=f"twitch.tv/{streamer}")
                         passed, letters, verdict = qa.gate(out)
+                except edit.NoGameplay:
+                    con.execute("UPDATE clips SET status='dropped', "
+                                "reason='no gameplay' WHERE id=?",
+                                (cid,)); con.commit()
+                    print(f"[sc] {cid} dropped: no gameplay (qa retry)", flush=True)
+                    return False
                 except Exception as e:
                     print(f"[sc] {cid}: qa retry failed: "
                           f"{e.__class__.__name__}", flush=True)
@@ -358,6 +364,12 @@ def render_one(con, clip_row, accounts, src=None):
         print(f"[sc] rendered {cid} ({streamer}, {views} views, comedy {comedy:.1f}, "
               f"split, {start:.1f}-{end:.1f}s) -> HTTP {status}", flush=True)
         return True
+    except edit.NoGameplay:
+        con.execute("UPDATE clips SET status='dropped', "
+                    "reason='no gameplay' WHERE id=?",
+                    (cid,)); con.commit()
+        print(f"[sc] {cid} dropped: no gameplay", flush=True)
+        return False
     except Exception as e:
         print(f"[sc] render {cid} failed: {e.__class__.__name__}: "
               f"{str(e)[:200]}", flush=True)

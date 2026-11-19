@@ -23,24 +23,36 @@ def test_gameplay_crop_math():
     # panels still fill exactly: face + game == H
     face_h = int(config.H * config.SPLIT_FACE_FRAC)
     assert face_h + (config.H - face_h) == config.H
+    assert config.GAME_TOP_CROP_FRAC == 0.10
+    assert config.MAX_GAME_ZOOM == 1.35
 
 
-def test_split_vf_crops_game_below_facecam_and_fills_panels():
+def test_split_vf_crops_gameplay_minus_facecam_zoom_capped():
+    from clip_engine.edit import layout as facecam
     face_h = int(config.H * config.SPLIT_FACE_FRAC)
     game_h = config.H - face_h
-    vf = edit.split_vf(1920, 1080, 960, 540, 0, 0)
-    # v3: gameplay = source below the facecam region (y=540), 13% sub cut
-    assert f"crop=1920:{edit.gameplay_crop(1080, 540)}:0:540" in vf
-    # both panels exact: 1080 wide, face_h / game_h tall, stacked with no gap
+    # small corner facecam: gameplay is a center-biased HUD-safe crop
+    fx, fy, fw, fh = 80, 40, 240, 180
+    win = facecam.gameplay_window(1920, 1080, (fx, fy, fw, fh), config.W, game_h)
+    assert win is not None
+    gx, gy, gw, gh = win
+    zoom = max(config.W / gw, game_h / gh)
+    assert zoom <= config.MAX_GAME_ZOOM + 1e-6
+    # top ~10% and bottom 13% of the source are outside the crop
+    assert gy >= int(1080 * config.GAME_TOP_CROP_FRAC) - 2
+    assert gy + gh <= 1080 - int(1080 * config.GAME_SUB_CROP_FRAC) + 2
+    vf = edit.split_vf(1920, 1080, fw, fh, fx, fy, game=win)
+    assert f"crop={gw}:{gh}:{gx}:{gy}" in vf
+    assert "force_original_aspect_ratio=increase" not in vf
     assert f"scale={config.W}:{face_h}" in vf
-    assert f"crop={config.W}:{game_h}" in vf
+    assert f"scale={config.W}:{game_h}" in vf
     assert "vstack=inputs=2" in vf
 
 
-def test_split_vf_falls_back_when_facecam_reaches_bottom():
-    # face crop ends at y=1000/1080: no room below -> whole-source crop
-    vf = edit.split_vf(1920, 1080, 960, 1000, 0, 0)
-    assert f"crop=1920:{edit.gameplay_crop(1080)}:0:0" in vf
+def test_split_vf_no_gameplay_when_facecam_fills_frame():
+    import pytest
+    with pytest.raises(edit.NoGameplay):
+        edit.split_vf(1920, 1080, 1920, 1080, 0, 0)
 
 
 def test_hook_box_clears_subtitle_y_range():

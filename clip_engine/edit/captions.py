@@ -63,7 +63,7 @@ def esc(s):
 
 
 def karaoke_events(groups, offset=0.0, y=None, hook=None, hook_dur=HOOK_DUR,
-                   min_line=0.5):
+                   min_line=0.5, duration=None):
     """Karaoke captions: one event per word window [word.start, next.start),
     each showing the full line with ONLY that word highlighted (yellow + 1.15x,
     static override tags — libass \\t animations are line-scoped and leak to
@@ -111,6 +111,16 @@ def karaoke_events(groups, offset=0.0, y=None, hook=None, hook_dur=HOOK_DUR,
         if e["end"] > e["start"]:
             trimmed.append(e)
     ev = trimmed
+    # Hold the last visible line across gaps (and to clip end) so QA frames at
+    # t=1s and t=5s always see exactly one subtitle line. Windows still never
+    # overlap: each event is extended only up to the next start.
+    if ev:
+        ev[0]["start"] = 0.0
+        for a, b in zip(ev, ev[1:]):
+            if a["end"] < b["start"]:
+                a["end"] = b["start"]
+        if duration is not None:
+            ev[-1]["end"] = max(ev[-1]["end"], float(duration))
     if hook:
         ev.append({"start": 0.0, "end": hook_dur, "text": esc(hook.replace("\n", "\\N")),
                    "align": 8, "mv": 40, "style": "Hook"})

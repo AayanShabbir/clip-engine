@@ -14,6 +14,10 @@ from clip_engine.pick import transcribe
 FONTDIR = os.path.join(config.ROOT, "assets", "fonts")
 
 
+class NoGameplay(ValueError):
+    """Source is mostly one camera; no gameplay region at <= 1.35x."""
+
+
 def hook_for(transcript, context="GTA 6 clip"):
     """Style-v2 hook (3 candidates logged, model's pick). Full payload with
     the post caption lives in llm.hook_for."""
@@ -28,21 +32,25 @@ def gameplay_crop(sh, y0=0):
     return gh - gh % 2
 
 
-def split_vf(sw, sh, fw_, fh_, fx, fy):
+def split_vf(sw, sh, fw_, fh_, fx, fy, game=None):
     """Facecam crop on top, gameplay below; both panels exactly fill their
-    half (face_h + game_h == H), full 1080 width, no gaps or letterbox."""
+    half (face_h + game_h == H), full 1080 width, no gaps or letterbox.
+
+    Gameplay is the source minus the facecam box, center-biased, zoom
+    capped at MAX_GAME_ZOOM. Raises NoGameplay when no such region exists.
+    """
+    from clip_engine.edit import layout as facecam
     face_h = int(config.H * config.SPLIT_FACE_FRAC)
     game_h = config.H - face_h
-    # v3 fix: gameplay is the source BELOW the facecam region (crop=...:0:0
-    # grabbed the top of the frame — the facecam's blurred backdrop — instead)
-    y0 = fy + fh_
-    if y0 > sh - int(sh * 0.1):   # facecam reaches the bottom: no room below
-        y0 = 0                    # fallback: whole source minus sub crop
-    gh = gameplay_crop(sh, y0)
+    if game is None:
+        game = facecam.gameplay_window(sw, sh, (fx, fy, fw_, fh_),
+                                       config.W, game_h)
+    if game is None:
+        raise NoGameplay("no gameplay")
+    gx, gy, gw, gh = game
     return (f"[0:v]crop={fw_}:{fh_}:{fx}:{fy},scale={config.W}:{face_h},"
             f"setsar=1[top];"
-            f"[0:v]crop={sw}:{gh}:0:{y0},scale={config.W}:{game_h}"
-            f":force_original_aspect_ratio=increase,crop={config.W}:{game_h},"
+            f"[0:v]crop={gw}:{gh}:{gx}:{gy},scale={config.W}:{game_h},"
             f"setsar=1[bot];[top][bot]vstack=inputs=2[v]")
 
 
@@ -54,7 +62,8 @@ def render(src, out, start, end, words, layout, box, streamer, hook=None,
     offset = start
     groups = captions.group_words(words)
     y = captions.SEAM_Y if layout == "split" and box else captions.FULL_Y
-    events = captions.karaoke_events(groups, offset=offset, y=y)
+    dur = max(end - start, 0.5)
+    events = captions.karaoke_events(groups, offset=offset, y=y, duration=dur)
     ass = out + ".ass"
     captions.build_ass(events, ass, y=y, credit=credit)
 
@@ -63,7 +72,6 @@ def render(src, out, start, end, words, layout, box, streamer, hook=None,
                         "-show_entries", "stream=width,height",
                         "-of", "csv=p=0", src], capture_output=True, text=True)
     sw, sh = (int(x) for x in r.stdout.strip().split(","))
-    dur = max(end - start, 0.5)
 
     if layout == "split" and box:
         from clip_engine.edit import layout as facecam

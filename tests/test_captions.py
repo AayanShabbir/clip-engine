@@ -95,3 +95,21 @@ def test_swears_masked_in_events():
     joined = " ".join(e["text"] for e in events)
     assert "f*ck" in joined or "f****" in joined
     assert "fuck" not in joined
+
+
+def test_karaoke_covers_full_duration():
+    """Gaps between spoken groups are held so exactly one Cap line is visible
+    from t=0 through the clip duration (QA samples t=1s and t=5s)."""
+    groups = captions.group_words(WORDS)
+    events = [e for e in captions.karaoke_events(groups, duration=8.0)
+              if e.get("style") != "Hook"]
+    assert events[0]["start"] == 0.0
+    assert events[-1]["end"] >= 8.0
+    ordered = sorted(events, key=lambda e: e["start"])
+    for a, b in zip(ordered, ordered[1:]):
+        assert a["end"] == b["start"]
+    # a sampled frame at t=5 (inside the 1.1s -> 2.0s spoken gap, and well
+    # after the last word at 2.9s) still has exactly one event
+    for t in (1.0, 5.0):
+        hits = [e for e in ordered if e["start"] <= t < e["end"]]
+        assert len(hits) == 1, (t, hits)

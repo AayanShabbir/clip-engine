@@ -138,3 +138,77 @@ def require_face(streamer, src, need=4, samples=5):
     if box and validate_box(box, src, need=need, samples=samples):
         return box
     return None
+
+
+def gameplay_window(sw, sh, exclude_px, out_w, out_h, max_zoom=None):
+    """Center-biased gameplay crop in source pixels, zoom capped.
+
+    Gameplay is the source minus the facecam box (exclude_px = fx,fy,fw,fh),
+    after cutting the top GAME_TOP_CROP_FRAC (radio/HUD) and bottom
+    GAME_SUB_CROP_FRAC (game subtitles). The crop is as large as possible
+    (least zoom) that still fills the output panel, shifted as little as
+    needed to clear the facecam. Returns (x, y, w, h) or None when the
+    source is mostly one camera and no gameplay region can fill the panel
+    at <= MAX_GAME_ZOOM.
+    """
+    max_zoom = config.MAX_GAME_ZOOM if max_zoom is None else max_zoom
+    top = int(sh * config.GAME_TOP_CROP_FRAC)
+    bot = int(sh * config.GAME_SUB_CROP_FRAC)
+    ax, ay, aw, ah = 0, top, sw, sh - top - bot
+    aw -= aw % 2
+    ah -= ah % 2
+    min_cw = out_w / max_zoom
+    min_ch = out_h / max_zoom
+    if aw < min_cw or ah < min_ch:
+        return None
+    target_ar = out_w / out_h
+    if ah * target_ar <= aw:
+        ch, cw = float(ah), ah * target_ar
+    else:
+        cw, ch = float(aw), aw / target_ar
+    if max(out_w / cw, out_h / ch) > max_zoom + 1e-6:
+        return None
+    ideal_x = sw / 2 - cw / 2
+    ideal_y = sh / 2 - ch / 2
+    min_x, max_x = ax, ax + aw - cw
+    min_y, max_y = ay, ay + ah - ch
+    if max_x < min_x or max_y < min_y:
+        return None
+    ox = min(max(ideal_x, min_x), max_x)
+    oy = min(max(ideal_y, min_y), max_y)
+    ex, ey, ew, eh = (int(v) for v in exclude_px)
+
+    def overlaps(x, y):
+        return not (x + cw <= ex or x >= ex + ew or y + ch <= ey or y >= ey + eh)
+
+    if overlaps(ox, oy):
+        cands = [
+            (ex + ew, oy), (ex - cw, oy),
+            (ox, ey + eh), (ox, ey - ch),
+            (ex + ew, ey + eh), (ex - cw, ey + eh),
+            (ex + ew, ey - ch), (ex - cw, ey - ch),
+        ]
+        valid = []
+        for cx_, cy_ in cands:
+            cx_ = min(max(cx_, min_x), max_x)
+            cy_ = min(max(cy_, min_y), max_y)
+            if not overlaps(cx_, cy_):
+                dist = (cx_ - ideal_x) ** 2 + (cy_ - ideal_y) ** 2
+                valid.append((dist, cx_, cy_))
+        if not valid:
+            return None
+        _, ox, oy = min(valid)
+    x, y = int(round(ox)), int(round(oy))
+    w, h = int(round(cw)), int(round(ch))
+    x, y = max(0, x - x % 2), max(0, y - y % 2)
+    w, h = max(2, w - w % 2), max(2, h - h % 2)
+    if x + w > sw:
+        w = (sw - x) - (sw - x) % 2
+    if y + h > sh:
+        h = (sh - y) - (sh - y) % 2
+    if w < min_cw or h < min_ch:
+        return None
+    if max(out_w / w, out_h / h) > max_zoom + 1e-6:
+        return None
+    return x, y, w, h
+
