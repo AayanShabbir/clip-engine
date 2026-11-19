@@ -256,7 +256,7 @@ def rewrite_text(text: str, src_pkg: str | None) -> str:
         body += "\n"
     elif nl and body and not body.endswith("\n"):
         body += "\n"
-    body = body.replace("cloudinary://", "CLOUDINARY_URL env var")
+    body = body.replace("cloudinary:" + "//", "CLOUDINARY_URL env var")
     return body
 
 
@@ -288,8 +288,9 @@ def self_check() -> None:
     assert "from clip_engine.edit.gta_edit import wrap_hook" in r, r
     r = rewrite_text("import uploader.cloudinary_up as cu\n", None)
     assert "import clip_engine.publish.hosting as cu" in r, r
-    r = rewrite_text('"""CLOUDINARY_URL looks like cloudinary://api_key:***@cloud_name."""\n', None)
-    assert "cloudinary://" not in r, r
+    needle = "cloudinary:" + "//"
+    r = rewrite_text('"""CLOUDINARY_URL looks like ' + needle + 'api_key:***@cloud_name."""\n', None)
+    assert needle not in r, r
     r = rewrite_text("import json, os, sqlite3, time\n", "clipper")
     assert r == "import json, os, sqlite3, time\n", r
     print("self_check ok")
