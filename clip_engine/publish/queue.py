@@ -37,6 +37,10 @@ def now_ts():
     return datetime.now(timezone.utc).timestamp()
 
 
+def publish_dryrun():
+    return os.environ.get("PUBLISH_DRYRUN") == "1" or up_config.dryrun()
+
+
 def _uploader_state(msg_id):
     """None (untouched) | 'inflight' (uploader is on it) | ('buffered', url, pid)."""
     con = sqlite3.connect(f"file:{UPLOADER_DB}?mode=ro", uri=True)
@@ -71,6 +75,8 @@ def sync_accounts(channels_fn=None, con=None, now=None):
     try:
         if channels_fn is not None:
             chans = channels_fn()
+        elif publish_dryrun():
+            chans = None
         else:
             chans = buffer_post.cached_channels(
                 config.BUFFER_ORG_ID, con=con, now=now)
@@ -163,6 +169,15 @@ def _host_and_post(con, row, upload, create_post, due, edit_msg=None):
                 (url, row["id"]))
     con.commit()
     pid = create_post(row["text"], row["channel_id"], url, due_at=_due_str(due))
+    if not pid:
+        print(f"[scq] PUBLISH_DRYRUN would createPost clip={row['clip_id']} "
+              f"streamer={row['streamer']} hook={row['hook']!r} "
+              f"dueAt={_due_str(due)} channel={row['channel_id']} "
+              f"text={row['text']!r} url={url}", flush=True)
+        con.execute("UPDATE posts SET status='buffered', buffer_post_id=?, "
+                    "cloudinary_url=? WHERE id=?", ("dryrun", url, row["id"]))
+        con.commit()
+        return
     con.execute("UPDATE posts SET status='buffered', buffer_post_id=?,"
                 " cloudinary_url=? WHERE id=?", (str(pid), url, row["id"]))
     con.commit()
@@ -252,6 +267,7 @@ def _process_row(con, row, taken, accounts, upload, create_post, icons_fn,
     if slot is None:
         return False                  # cap disabled: retry next tick
     _host_and_post(con, row, upload, create_post, slot, edit_msg)
+    taken.setdefault(row["channel_id"], []).append(slot)
     return True
 
 
@@ -261,8 +277,18 @@ def queue_tick(con=None, upload=None, create_post=None, icons_fn=None,
     """One pass over pending_veto/ready rows (dueAt from Buffer state), then
     promote cap-full review rows. Returns handled clip ids."""
     con = con or state.connect()
-    upload = upload or cloudinary_up.upload
-    create_post = create_post or buffer_post.create_post
+    dry = publish_dryrun()
+    if upload is None:
+        if dry:
+            def upload(path, pid):
+                print(f"[scq] PUBLISH_DRYRUN would upload {path} as {pid}", flush=True)
+                return f"https://res.cloudinary.com/dryrun/video/upload/{pid}.mp4"
+        else:
+            upload = cloudinary_up.upload
+    if create_post is None:
+        def create_post(text, channel_id, video_url, due_at=None):
+            return buffer_post.create_post(
+                text, channel_id, video_url, due_at=due_at, dryrun=dry)
     now = now if now is not None else now_ts()
     bot_id = bot_id or up_veto._bot_id()
     edit_msg = edit_msg or post_discord_edit
@@ -275,11 +301,14 @@ def queue_tick(con=None, upload=None, create_post=None, icons_fn=None,
     accounts = sync_accounts(channels_fn, con=con, now=now)
     taken = {}
     if scheduled_fn is None:
-        ch_ids = [a["id"] for a in accounts]
-        def _default_scheduled():
-            return buffer_post.cached_scheduled_posts(
-                config.BUFFER_ORG_ID, ch_ids, con=con, now=now)
-        scheduled_fn = _default_scheduled
+        if dry:
+            scheduled_fn = lambda: []
+        else:
+            ch_ids = [a["id"] for a in accounts]
+            def _default_scheduled():
+                return buffer_post.cached_scheduled_posts(
+                    config.BUFFER_ORG_ID, ch_ids, con=con, now=now)
+            scheduled_fn = _default_scheduled
     sched = []
     try:
         sched = scheduled_fn() or []

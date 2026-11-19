@@ -22,7 +22,7 @@ from clip_engine.ops import budgets
 POST_TZ = "America/New_York"
 POST_WINDOW_START, POST_WINDOW_END = 9, 2    # 09:00-02:00 local (owner decision)
 LEAD_MIN = 10                  # dueAt >= now + 10 min
-SPACING_MIN = 90               # >= 90 min after the channel's last post
+SPACING_MIN = 90               # default; POST_SPACING_MIN env overrides in next_slot
 DAILY_CAP = int(os.environ.get("DAILY_CAP_PER_ACCOUNT", "10"))
 
 _urlopen = urllib.request.urlopen
@@ -67,7 +67,7 @@ def render_request(payload):
 def send(payload):
     req = urllib.request.Request(config.API, data=json.dumps(payload).encode(), headers={
         "Content-Type": "application/json",
-        "Authorization": "Bearer " + os.environ["BUFFER_API_KEY"]})
+        "Authorization": "Bearer " + config.require_secret("BUFFER_API_KEY")})
     last_err = None
     for attempt in range(2):
         try:
@@ -195,7 +195,8 @@ def next_slot(now, taken, cap=None, lead=None, spacing=None, tz=None):
     """
     cap = DAILY_CAP if cap is None else cap
     lead = LEAD_MIN if lead is None else lead
-    spacing = SPACING_MIN if spacing is None else spacing
+    if spacing is None:
+        spacing = int(os.environ.get("POST_SPACING_MIN", str(SPACING_MIN)))
     if cap <= 0:
         return None
     tzobj = ZoneInfo(tz or POST_TZ)

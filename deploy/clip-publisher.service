@@ -1,10 +1,16 @@
 [Unit]
-Description=stream-clipper queue step (veto expiry -> Cloudinary -> Buffer, 2-min loop)
+Description=clip-engine publisher (shadow: PUBLISH_DRYRUN, never Buffer createPost)
 After=network-online.target
 
 [Service]
-EnvironmentFile=/home/zapitking/.config/gta-clipper/secrets.env
+EnvironmentFile=/home/zapitking/.hermes/profiles/engineer/.env
+EnvironmentFile=/home/zapitking/.config/clip-engine/secrets.env
 Environment=PYTHONPATH=/home/zapitking/code/clip-engine
+Environment=CLIP_ENGINE_HOME=/home/zapitking/clip-engine-data
+Environment=CLIP_ENGINE_SECRETS=/home/zapitking/.config/clip-engine/secrets.env
+Environment=PUBLISH_DRYRUN=1
+Environment=POST_SPACING_MIN=60
+Environment=CLIP_ENGINE_SHADOW=1
 ExecStart=/home/zapitking/code/gta-clipper/.venv/bin/python -u -m clip_engine publisher
 WorkingDirectory=/home/zapitking/code/clip-engine
 Restart=always

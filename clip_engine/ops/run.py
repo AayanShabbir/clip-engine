@@ -329,7 +329,11 @@ def render_one(con, clip_row, accounts, src=None):
         else:
             # account capped/spacing: still post for approval, but never queue
             content = f"[STREAM] {hook} | {streamer} | {views} views | review"
-        status, mid = post_discord.post_for_review(out, content)
+        if os.environ.get("CLIP_ENGINE_SHADOW") == "1" or os.environ.get("PUBLISH_DRYRUN") == "1":
+            print(f"[sc] SHADOW skip discord: {content}", flush=True)
+            status, mid = 201, "shadow"
+        else:
+            status, mid = post_discord.post_for_review(out, content)
         if mid and status in (200, 201):
             row = {"clip_id": cid, "path": out, "streamer": streamer,
                    "views": views, "comedy": comedy, "hook": hook,

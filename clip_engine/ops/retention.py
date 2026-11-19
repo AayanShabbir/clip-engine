@@ -192,7 +192,7 @@ def sweep(con=None, now=None, work_dir=None, clips_dir=None, frames_dir=None,
     clips_dir = config.CLIPS_DIR if clips_dir is None else clips_dir
     frames_dir = config.FRAMES_DIR if frames_dir is None else frames_dir
     if recordings_dir is None:
-        recordings_dir = os.path.join(config.ROOT, "recordings")
+        recordings_dir = getattr(config, "RECORDINGS_DIR", os.path.join(config.ROOT, "recordings"))
     if live_dir is None:
         live_dir = os.path.join(work_dir, "live") if work_dir else None
 

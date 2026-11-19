@@ -18,7 +18,13 @@ from zoneinfo import ZoneInfo
 from clip_engine import config
 from clip_engine import store as state
 
-SERVICES = ("stream-clipper", "sc-queue", "sc-live", "uploader")
+SERVICES = tuple(
+    s.strip() for s in os.environ.get(
+        "CLIP_ENGINE_WATCH_SERVICES",
+        "stream-clipper,sc-queue,sc-live,uploader",
+    ).split(",") if s.strip()
+)
+CHAT_SERVICES = ("sc-live", "clip-live")
 HEARTBEAT = os.path.join(config.WORK_DIR, "live", "lastmsg")
 STATE_FILE = os.path.join(config.WORK_DIR, "watchdog.json")
 CHAT_IDLE_MAX = 600            # sc-live must have seen chat within 10 min
@@ -80,8 +86,9 @@ def check(con, now, dead, chat_fn=chat_alive,
           rendered_fn=rendered_recently, failing_fn=buffer_failing):
     """(broken list) given the still-dead services after restart attempts."""
     broken = [f"{s} down" for s in dead]
-    if not chat_fn(now):
-        broken.append("sc-live: no chat messages in 10 min")
+    live = [s for s in SERVICES if s in CHAT_SERVICES]
+    if live and not chat_fn(now):
+        broken.append(f"{live[0]}: no chat messages in 10 min")
     if ny_hour(now) in RENDER_HOURS and not rendered_fn(con, now):
         broken.append("no clip rendered in 3h")
     if failing_fn(con, now):

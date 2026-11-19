@@ -3,15 +3,32 @@ import os
 import re
 from urllib.parse import urlparse
 
-SECRETS_PATH = "/home/zapitking/.config/gta-clipper/secrets.env"
+
+def secrets_path():
+    return os.environ.get(
+        "CLIP_ENGINE_SECRETS",
+        os.path.expanduser("~/.config/clip-engine/secrets.env"),
+    )
+
+
+# Back-compat alias; always resolved at call time via secrets_path().
+SECRETS_PATH = os.path.expanduser("~/.config/clip-engine/secrets.env")
 # gta-clipper's own db (read-only for us)
 CLIPPER_DB = "/home/zapitking/code/gta-clipper/state.db"
-DB_PATH = os.path.join(os.path.dirname(__file__), "posts.db")
+_HOME = os.environ.get("CLIP_ENGINE_HOME") or os.path.dirname(__file__)
+DB_PATH = os.path.join(_HOME, "posts.db")
 API = "https://api.buffer.com"
 
 
-def load_secrets(path=SECRETS_PATH):
-    """Parse KEY=VALUE lines into os.environ (like set -a; . file). Never logs values."""
+def load_secrets(path=None):
+    """Parse KEY=VALUE lines into os.environ (like set -a; . file).
+
+    A missing file is not an error. Call require_secret() when a value is
+    actually needed. Never logs values.
+    """
+    path = path or secrets_path()
+    if not os.path.isfile(path):
+        return
     with open(path) as f:
         for line in f:
             line = line.strip()
@@ -21,19 +38,30 @@ def load_secrets(path=SECRETS_PATH):
             os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
 
 
+def require_secret(name):
+    """Return env[name] or a clear error pointing at the secrets file."""
+    v = os.environ.get(name)
+    if v:
+        return v
+    raise RuntimeError(
+        f"missing secret {name}: set the env var or create {secrets_path()} "
+        f"(CLIP_ENGINE_SECRETS)"
+    )
+
+
 def cloudinary_conf():
     """CLOUDINARY_URL looks like CLOUDINARY_URL env varapi_key:api_secret@cloud_name."""
-    url = os.environ["CLOUDINARY_URL"]
+    url = require_secret("CLOUDINARY_URL")
     p = urlparse(url)
     return p.hostname, p.username, p.password
 
 
 def dryrun():
-    return os.environ.get("DRYRUN") == "1"
+    return os.environ.get("PUBLISH_DRYRUN") == "1" or os.environ.get("DRYRUN") == "1"
 
 
 def approval_channel():
-    return os.environ["DISCORD_APPROVAL_CHANNEL"]
+    return require_secret("DISCORD_APPROVAL_CHANNEL")
 
 
 # discovered via read-only GraphQL channels query (verified 2026-11-18)
@@ -54,7 +82,7 @@ def sanitize(msg):  # keep secrets out of anything we print or log
         v = os.environ.get(k)
         if v:
             out = out.replace(v, "***")
-    _, _, sec = cloudinary_conf() if "CLOUDINARY_URL" in os.environ else (None, None, None)
+    _, _, sec = cloudinary_conf() if os.environ.get("CLOUDINARY_URL") else (None, None, None)
     if sec:
         out = out.replace(sec, "***")
     return re.sub(r"Bearer [A-Za-z0-9_\-.]+", "Bearer ***", out)

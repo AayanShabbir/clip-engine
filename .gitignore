@@ -7,3 +7,5 @@ recordings/
 __pycache__/
 *.env
 .pytest_cache/
+
+frames/

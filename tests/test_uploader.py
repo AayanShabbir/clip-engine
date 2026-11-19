@@ -35,6 +35,7 @@ def test_parse_bot_only_and_empty():
 
 def test_poller_fixture(tmp_path, monkeypatch):
     # poll() against a saved message fixture: only the owner-approved message queues
+    monkeypatch.setenv("CLIP_ENGINE_SECRETS", str(tmp_path / "no-such-secrets.env"))
     monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "posts.db"))
     monkeypatch.setattr(discord_poll, "bot_user_id", lambda token: "999")
     monkeypatch.setenv("DISCORD_BOT_TOKEN", "x")

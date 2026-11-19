@@ -2,13 +2,25 @@
 import os
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-STATE_DB = os.path.join(ROOT, "state.db")
-WATCHLIST = os.path.join(ROOT, "watchlist.txt")
-ACCOUNTS = os.path.join(ROOT, "accounts.json")
-FACECAM_JSON = os.path.join(ROOT, "facecam.json")
-CLIPS_DIR = os.path.join(ROOT, "clips")
-WORK_DIR = os.path.join(ROOT, "work")
-FRAMES_DIR = os.path.join(ROOT, "_frames")
+HOME = os.environ.get("CLIP_ENGINE_HOME") or ROOT
+
+
+def _cfg(name):
+    for base in (HOME, ROOT):
+        p = os.path.join(base, name)
+        if os.path.isfile(p):
+            return p
+    return os.path.join(ROOT, name)
+
+
+STATE_DB = os.path.join(HOME, "state.db")
+WATCHLIST = _cfg("watchlist.txt")
+ACCOUNTS = _cfg("accounts.json")
+FACECAM_JSON = _cfg("facecam.json")
+CLIPS_DIR = os.path.join(HOME, "clips")
+WORK_DIR = os.path.join(HOME, "work")
+FRAMES_DIR = os.path.join(HOME, "frames" if os.environ.get("CLIP_ENGINE_HOME") else "_frames")
+RECORDINGS_DIR = os.path.join(HOME, "recordings")
 
 GTA_CLIPPER = "/home/zapitking/code/gta-clipper"
 UPLOADER_DB = "/home/zapitking/code/uploader/posts.db"

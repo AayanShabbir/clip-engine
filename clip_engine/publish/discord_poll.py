@@ -72,7 +72,7 @@ def poll(con=None, messages=None):
     {id, owner_check: [user,...]} for testing (skips Discord HTTP)."""
     import os
     config.load_secrets()
-    token = os.environ["DISCORD_BOT_TOKEN"]
+    token = config.require_secret("DISCORD_BOT_TOKEN")
     channel = config.approval_channel()
     con = con or db.connect()
     bot_id = bot_user_id(token)
