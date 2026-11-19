@@ -9,8 +9,11 @@ import time
 import unittest
 from unittest import mock
 
-from clip_engine import config, ingest, nsfw, state
-from clip_engine import run as scrun
+from clip_engine import config
+from clip_engine.sources import twitch_clips as ingest
+from clip_engine.safety import nsfw
+from clip_engine import store as state
+from clip_engine.ops import run as scrun
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "gql_clips.json")
 NSFW_FIX = os.path.join(os.path.dirname(__file__), "fixtures",

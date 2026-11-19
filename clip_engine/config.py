@@ -1,1 +1,66 @@
-"""Paths and constants for stream-clipper."""\nimport os\n\nROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))\nSTATE_DB = os.path.join(ROOT, "state.db")\nWATCHLIST = os.path.join(ROOT, "watchlist.txt")\nACCOUNTS = os.path.join(ROOT, "accounts.json")\nFACECAM_JSON = os.path.join(ROOT, "facecam.json")\nCLIPS_DIR = os.path.join(ROOT, "clips")\nWORK_DIR = os.path.join(ROOT, "work")\nFRAMES_DIR = os.path.join(ROOT, "_frames")\n\nGTA_CLIPPER = "/home/zapitking/code/gta-clipper"\nUPLOADER_DB = "/home/zapitking/code/uploader/posts.db"\nCATEGORIES_OK = {"grand theft auto vi", "gta vi"}\nMIN_DUR, MAX_DUR = 8.0, 60.0\nMIN_CLIP_LEN, MAX_CLIP_LEN = 7.0, 35.0\nMIN_COMEDY = 5.0                # relative-pick FLOOR only (v3): the absolute\n                                # >=7 bar dropped 185 candidates in 2h with\n                                # 0 posted; strictness lives in the face + QA\n                                # gates now\nRENDER_PER_TICK = int(os.environ.get("SC_RENDER_PER_TICK", "15"))\nSCORE_PER_TICK = int(os.environ.get("SC_SCORE_PER_TICK", "24"))\nSLOTS_PER_ACCOUNT = 2           # render until every account's next 2 posting\n                                # slots are filled\nMAX_PER_DAY = 10\nDAILY_TARGET = int(os.environ.get("DAILY_TARGET", "30"))  # 3 accounts x cap 10\nPASS_TOP_N = int(os.environ.get("SC_TOP_N", "15"))\nDOWNLOAD_PER_TICK = 6\nVETO_SECONDS = 45 * 60\nPOST_SPACING_MIN = 90           # v3: 90 min spacing per account (was 60)\n# Buffer scheduling: explicit dueAt per post (picker lives in the shared\n# uploader/buffer_post.next_slot; window/tz/cap constants are there too)\nDAILY_CAP_PER_ACCOUNT = int(os.environ.get("DAILY_CAP_PER_ACCOUNT", "10"))\nBUFFER_ORG_ID = os.environ.get("BUFFER_ORG_ID", "6afd323e388d26ff2df26161")\nKEEP_RENDERED_DAYS = 7\nMIN_FREE_GB = 25\n\n# caption layout v3: headshot panel on top ~42% (owner standard), gameplay below\nW, H = 1080, 1920\nSPLIT_FACE_FRAC = 0.42\n\n# style v2 (owner feedback): crop the game's own subtitles, TikTok hook box,\n# low phonk bed\nGAME_SUB_CROP_FRAC = 0.13        # bottom of gameplay source cut before scaling\nHOOK_FONT_SIZE = 74\nHOOK_MAX_LINE_CHARS = 26\nHOOK_PAD_X, HOOK_PAD_Y = 60, 34\nHOOK_LINE_GAP = 18\nHOOK_TOP_SPLIT = 0               # hook box begins at frame top\nHOOK_TOP_FULL = 0                # hook box starts at the top edge\nMUSIC_DIR = os.path.join(ROOT, "assets", "music")\nMUSIC_DUCK_DB = -22              # music level relative to speech (owner: ~-22 dB)\nMUSIC_SKIP_S = 15.0              # start past the intro, at a beat-ish point\nMUSIC_FADE_IN, MUSIC_FADE_OUT = 0.3, 0.8\nLOUDNORM_I = -14                 # final mix target, LUFS\nCAPTION_FONT = os.path.join(ROOT, "assets", "fonts", "Montserrat-Black.ttf")\nEMOJI_FONT = "/usr/share/fonts/noto/NotoColorEmoji.ttf"\nDEJAVU_BOLD = "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"\n\nLLM_BASE_URL = os.environ.get("LLM_BASE_URL", "http://127.0.0.1:8795/v1")\nLLM_MODEL = os.environ.get("LLM_MODEL", "gemini-3.8-flash-medium")\nVISION_BASE_URL = os.environ.get("VISION_BASE_URL", LLM_BASE_URL)\nVISION_MODEL = os.environ.get("VISION_MODEL", LLM_MODEL)\nLLM_SESSION = "stream-clipper"\nWHISPER_MODEL = os.environ.get("CLIPPER_WHISPER_MODEL", "large-v3-turbo")\n
+"""Paths and constants for stream-clipper."""
+import os
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+STATE_DB = os.path.join(ROOT, "state.db")
+WATCHLIST = os.path.join(ROOT, "watchlist.txt")
+ACCOUNTS = os.path.join(ROOT, "accounts.json")
+FACECAM_JSON = os.path.join(ROOT, "facecam.json")
+CLIPS_DIR = os.path.join(ROOT, "clips")
+WORK_DIR = os.path.join(ROOT, "work")
+FRAMES_DIR = os.path.join(ROOT, "_frames")
+
+GTA_CLIPPER = "/home/zapitking/code/gta-clipper"
+UPLOADER_DB = "/home/zapitking/code/uploader/posts.db"
+CATEGORIES_OK = {"grand theft auto vi", "gta vi"}
+MIN_DUR, MAX_DUR = 8.0, 60.0
+MIN_CLIP_LEN, MAX_CLIP_LEN = 7.0, 35.0
+MIN_COMEDY = 5.0                # relative-pick FLOOR only (v3): the absolute
+                                # >=7 bar dropped 185 candidates in 2h with
+                                # 0 posted; strictness lives in the face + QA
+                                # gates now
+RENDER_PER_TICK = int(os.environ.get("SC_RENDER_PER_TICK", "15"))
+SCORE_PER_TICK = int(os.environ.get("SC_SCORE_PER_TICK", "24"))
+SLOTS_PER_ACCOUNT = 2           # render until every account's next 2 posting
+                                # slots are filled
+MAX_PER_DAY = 10
+DAILY_TARGET = int(os.environ.get("DAILY_TARGET", "30"))  # 3 accounts x cap 10
+PASS_TOP_N = int(os.environ.get("SC_TOP_N", "15"))
+DOWNLOAD_PER_TICK = 6
+VETO_SECONDS = 45 * 60
+POST_SPACING_MIN = 90           # v3: 90 min spacing per account (was 60)
+# Buffer scheduling: explicit dueAt per post (picker lives in the shared
+# uploader/buffer_post.next_slot; window/tz/cap constants are there too)
+DAILY_CAP_PER_ACCOUNT = int(os.environ.get("DAILY_CAP_PER_ACCOUNT", "10"))
+BUFFER_ORG_ID = os.environ.get("BUFFER_ORG_ID", "6afd323e388d26ff2df26161")
+KEEP_RENDERED_DAYS = 7
+MIN_FREE_GB = 25
+
+# caption layout v3: headshot panel on top ~42% (owner standard), gameplay below
+W, H = 1080, 1920
+SPLIT_FACE_FRAC = 0.42
+
+# style v2 (owner feedback): crop the game's own subtitles, TikTok hook box,
+# low phonk bed
+GAME_SUB_CROP_FRAC = 0.13        # bottom of gameplay source cut before scaling
+HOOK_FONT_SIZE = 74
+HOOK_MAX_LINE_CHARS = 26
+HOOK_PAD_X, HOOK_PAD_Y = 60, 34
+HOOK_LINE_GAP = 18
+HOOK_TOP_SPLIT = 0               # hook box begins at frame top
+HOOK_TOP_FULL = 0                # hook box starts at the top edge
+MUSIC_DIR = os.path.join(ROOT, "assets", "music")
+MUSIC_DUCK_DB = -22              # music level relative to speech (owner: ~-22 dB)
+MUSIC_SKIP_S = 15.0              # start past the intro, at a beat-ish point
+MUSIC_FADE_IN, MUSIC_FADE_OUT = 0.3, 0.8
+LOUDNORM_I = -14                 # final mix target, LUFS
+CAPTION_FONT = os.path.join(ROOT, "assets", "fonts", "Montserrat-Black.ttf")
+EMOJI_FONT = "/usr/share/fonts/noto/NotoColorEmoji.ttf"
+DEJAVU_BOLD = "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"
+
+LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "http://127.0.0.1:8795/v1")
+LLM_MODEL = os.environ.get("LLM_MODEL", "gemini-3.8-flash-medium")
+VISION_BASE_URL = os.environ.get("VISION_BASE_URL", LLM_BASE_URL)
+VISION_MODEL = os.environ.get("VISION_MODEL", LLM_MODEL)
+LLM_SESSION = "stream-clipper"
+WHISPER_MODEL = os.environ.get("CLIPPER_WHISPER_MODEL", "large-v3-turbo")

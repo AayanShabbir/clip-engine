@@ -1,4 +1,4 @@
-"""sc.live tests: IRC parsing + token count, spike detection on a synthetic
+"""clip_engine.sources.live_chat tests: IRC parsing + token count, spike detection on a synthetic
 chat burst, ring window cut math, live/viewer overlap dedupe, ring pruning."""
 import glob
 import json
@@ -11,7 +11,8 @@ sys.path.insert(0, "/home/zapitking/code/stream-clipper")
 
 import pytest
 
-from clip_engine import live, state
+from clip_engine.sources import live_chat as live
+from clip_engine import store as state
 
 T0 = 1_700_000_000.0          # fixed epoch (past, real datetime)
 
@@ -193,7 +194,7 @@ def test_viewer_overlap_dedupes_live(db):
 
 
 def test_live_clips_rank_first():
-    from clip_engine import ingest
+    from clip_engine.sources import twitch_clips as ingest
     rows = [{"streamer": "a", "views": 100000, "id": "1"},
             {"streamer": "b", "views": 5, "id": "2", "source": "live"}]
     ranked = ingest.rank_candidates(rows, set())

@@ -5,7 +5,12 @@ import os
 
 import pytest
 
-from clip_engine import captions, config, edit, ingest, llm, music
+from clip_engine.edit import captions
+from clip_engine import config
+from clip_engine.edit import render as edit
+from clip_engine.sources import twitch_clips as ingest
+from clip_engine.pick import comedy as llm
+from clip_engine.edit import music
 
 
 def test_gameplay_crop_math():

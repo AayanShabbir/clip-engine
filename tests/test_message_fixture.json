@@ -1,0 +1,11 @@
+{
+ "id": "1572762333867155658",
+ "channel_id": "<approval-channel-id-redacted>",
+ "content": "[COMEDY] TEST CLIP - DO NOT POST | uploader_e2e_dryrun_source.mp4 | 0-2s | clip id 9999",
+ "owner_check": [
+  {
+   "id": "111",
+   "username": "rig-owner"
+  }
+ ]
+}

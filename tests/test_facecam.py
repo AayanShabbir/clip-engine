@@ -1,7 +1,7 @@
 """Facecam box: grouping of fixture face boxes, crop math, no-face fallback."""
 import pytest
 
-from clip_engine import facecam
+from clip_engine.edit import layout as facecam
 
 FW, FH = 1920, 1080
 

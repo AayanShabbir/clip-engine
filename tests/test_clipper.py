@@ -1,6 +1,8 @@
 import numpy as np
 
-from clip_engine import detect, edit, rank
+from clip_engine.sources import detect
+from clip_engine.edit import gta_edit as edit
+from clip_engine.pick import rank
 
 
 def synth_raw(path, sr=16000, dur=30.0, bursts=((5.0, 1.5), (20.0, 1.5))):
@@ -88,7 +90,7 @@ def test_rank_fallback_without_llm(monkeypatch):
 
 
 def test_mask_profanity():
-    from clip_engine import clean
+    from clip_engine.edit import clean
     assert clean.mask("what the fuck bro") == "what the f*** bro"
     assert clean.mask("SHIT that was ASS!") == "S*** that was A**!"
     assert "assume" == clean.mask("assume")
@@ -97,7 +99,7 @@ def test_mask_profanity():
 def test_hook_wrap_two_lines_of_16():
     hook = "AAAA BBBB CCCC DDDD EEEE FFFF GGGG HHHHH"
     assert len(hook) == 40
-    from clip_engine.edit import wrap_hook
+    from clip_engine.edit.gta_edit import wrap_hook
     lines = wrap_hook(hook).split("\n")
     assert len(lines) <= 2
     assert all(len(l) <= 16 for l in lines)
@@ -131,7 +133,7 @@ def test_trim_dangling_words():
 
 import json, os, urllib.request
 
-from clip_engine import config
+from clip_engine import gta_config as config
 
 
 class _FakeResp:

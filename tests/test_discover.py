@@ -1,5 +1,5 @@
 """Tests for auto-discovery: eligibility filters and watchlist merge order."""
-from clip_engine import discover
+from clip_engine.sources import twitch_discover as discover
 
 
 def _streams():

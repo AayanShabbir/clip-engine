@@ -1,1 +1,158 @@
-"""Watchdog: services active, chat liveness, render heartbeat, Buffer failures.\n\nsc-watchdog.timer fires sc-watchdog.service every 10 min. Each run checks that\nstream-clipper, sc-queue, sc-live and uploader are active, that sc-live saw\nchat messages in the last 10 min, that at least one clip was rendered in the\nlast 3 h (required only during 12:00-03:00 New York), and that Buffer posts\nare not failing. A dead service is restarted once before it counts as broken.\nOn a state CHANGE only (ok->broken or broken->ok) one "[WATCHDOG]" message is\nposted to #clip-approvals. Last state lives in work/watchdog.json.\n"""\nimport json\nimport os\nimport subprocess\nimport time\nfrom datetime import datetime, timezone\nfrom zoneinfo import ZoneInfo\n\nfrom clip_engine.config import config, state\n\nSERVICES = ("stream-clipper", "sc-queue", "sc-live", "uploader")\nHEARTBEAT = os.path.join(config.WORK_DIR, "live", "lastmsg")\nSTATE_FILE = os.path.join(config.WORK_DIR, "watchdog.json")\nCHAT_IDLE_MAX = 600            # sc-live must have seen chat within 10 min\nRENDER_WINDOW_H = 3\nPOST_TZ = "America/New_York"\n# 12:00-03:00 local: renders are only expected inside this window\nRENDER_HOURS = frozenset(range(12, 24)) | {0, 1, 2}\n\n\ndef is_active(service):\n    r = subprocess.run(["systemctl", "--user", "is-active", service],\n                       capture_output=True, text=True)\n    return r.stdout.strip() == "active"\n\n\ndef restart(service):\n    return subprocess.run(["systemctl", "--user", "restart", service],\n                          capture_output=True, text=True).returncode == 0\n\n\ndef chat_alive(now=None):\n    try:\n        return now - float(open(HEARTBEAT).read().strip()) < CHAT_IDLE_MAX\n    except (OSError, ValueError):\n        return False\n\n\ndef ny_hour(now):\n    return datetime.fromtimestamp(now, ZoneInfo(POST_TZ)).hour\n\n\ndef rendered_recently(con, now):\n    """Any posts row created in the last 3 h (rows are written right after a\n    successful render -> implies a render happened)."""\n    cutoff = now - RENDER_WINDOW_H * 3600\n    for (created,) in con.execute(\n            "SELECT created_at FROM posts WHERE status IN"\n            " ('pending_veto','ready','review','hosted','buffered')"):\n        try:\n            if datetime.fromisoformat(created).timestamp() >= cutoff:\n                return True\n        except (TypeError, ValueError):\n            continue\n    return False\n\n\ndef buffer_failing(con, now, window=3600):\n    for (created,) in con.execute(\n            "SELECT created_at FROM posts WHERE status='failed'"):\n        try:\n            if datetime.fromisoformat(created).timestamp() >= now - window:\n                return True\n        except (TypeError, ValueError):\n            continue\n    return False\n\n\ndef check(con, now, dead, chat_fn=chat_alive,\n          rendered_fn=rendered_recently, failing_fn=buffer_failing):\n    """(broken list) given the still-dead services after restart attempts."""\n    broken = [f"{s} down" for s in dead]\n    if not chat_fn(now):\n        broken.append("sc-live: no chat messages in 10 min")\n    if ny_hour(now) in RENDER_HOURS and not rendered_fn(con, now):\n        broken.append("no clip rendered in 3h")\n    if failing_fn(con, now):\n        broken.append("Buffer posts failing")\n    return broken\n\n\ndef _load_state():\n    try:\n        return json.load(open(STATE_FILE))\n    except Exception:\n        return {"status": "ok", "restarted": []}\n\n\ndef run_check(now=None, con=None, active_fn=is_active, chat_fn=chat_alive,\n              rendered_fn=rendered_recently, failing_fn=buffer_failing,\n              restart_fn=restart, post=None):\n    """One watchdog pass. Restarts a dead service once; posts to Discord only\n    when the status changed. Returns (status, detail)."""\n    now = now if now is not None else time.time()\n    con = con or state.connect()\n    st = _load_state()\n    dead = [s for s in SERVICES if not active_fn(s)]\n    restarted = []\n    for s in dead:\n        if s in st["restarted"]:\n            continue                     # already tried once: broken now\n        restart_fn(s)\n        st["restarted"].append(s)\n        restarted.append(s)\n    still_dead = [s for s in SERVICES if not active_fn(s)]\n    broken = check(con, now, still_dead, chat_fn, rendered_fn, failing_fn)\n    status = "broken" if broken else "ok"\n    detail = "; ".join(broken) if broken else (\n        "restarted " + ",".join(restarted) if restarted else "all ok")\n    if status != st.get("status"):\n        try:\n            (post or _post_discord)(\n                f"[WATCHDOG] {status.upper()}: {detail}")\n        except Exception as e:\n            print(f"[sc-watchdog] alert failed: {e.__class__.__name__}",\n                  flush=True)\n    st["status"] = status\n    if status == "ok":\n        st["restarted"] = []\n    os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)\n    with open(STATE_FILE, "w") as f:\n        json.dump(st, f)\n    print(f"[sc-watchdog] {status}: {detail}", flush=True)\n    return status, detail\n\n\ndef _post_discord(content):\n    from clip_engine.publish.post_discord\n    channel = post_discord._env("DISCORD_APPROVAL_CHANNEL")\n    token = post_discord._env("DISCORD_BOT_TOKEN")\n    import urllib.request\n    r = urllib.request.Request(\n        f"{post_discord.API}/channels/{channel}/messages",\n        data=json.dumps({"content": content}).encode(),\n        headers={"Authorization": "Bot " + token,\n                 "Content-Type": "application/json",\n                 "User-Agent": "stream-clipper/1.0"})\n    status, _ = post_discord._request(r)\n    print(f"[sc-watchdog] discord -> HTTP {status}", flush=True)\n    return status\n\n\ndef main():\n    run_check()\n\n\nif __name__ == "__main__":\n    main()\n
+"""Watchdog: services active, chat liveness, render heartbeat, Buffer failures.
+
+sc-watchdog.timer fires sc-watchdog.service every 10 min. Each run checks that
+stream-clipper, sc-queue, sc-live and uploader are active, that sc-live saw
+chat messages in the last 10 min, that at least one clip was rendered in the
+last 3 h (required only during 12:00-03:00 New York), and that Buffer posts
+are not failing. A dead service is restarted once before it counts as broken.
+On a state CHANGE only (ok->broken or broken->ok) one "[WATCHDOG]" message is
+posted to #clip-approvals. Last state lives in work/watchdog.json.
+"""
+import json
+import os
+import subprocess
+import time
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+from clip_engine import config
+from clip_engine import store as state
+
+SERVICES = ("stream-clipper", "sc-queue", "sc-live", "uploader")
+HEARTBEAT = os.path.join(config.WORK_DIR, "live", "lastmsg")
+STATE_FILE = os.path.join(config.WORK_DIR, "watchdog.json")
+CHAT_IDLE_MAX = 600            # sc-live must have seen chat within 10 min
+RENDER_WINDOW_H = 3
+POST_TZ = "America/New_York"
+# 12:00-03:00 local: renders are only expected inside this window
+RENDER_HOURS = frozenset(range(12, 24)) | {0, 1, 2}
+
+
+def is_active(service):
+    r = subprocess.run(["systemctl", "--user", "is-active", service],
+                       capture_output=True, text=True)
+    return r.stdout.strip() == "active"
+
+
+def restart(service):
+    return subprocess.run(["systemctl", "--user", "restart", service],
+                          capture_output=True, text=True).returncode == 0
+
+
+def chat_alive(now=None):
+    try:
+        return now - float(open(HEARTBEAT).read().strip()) < CHAT_IDLE_MAX
+    except (OSError, ValueError):
+        return False
+
+
+def ny_hour(now):
+    return datetime.fromtimestamp(now, ZoneInfo(POST_TZ)).hour
+
+
+def rendered_recently(con, now):
+    """Any posts row created in the last 3 h (rows are written right after a
+    successful render -> implies a render happened)."""
+    cutoff = now - RENDER_WINDOW_H * 3600
+    for (created,) in con.execute(
+            "SELECT created_at FROM posts WHERE status IN"
+            " ('pending_veto','ready','review','hosted','buffered')"):
+        try:
+            if datetime.fromisoformat(created).timestamp() >= cutoff:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
+def buffer_failing(con, now, window=3600):
+    for (created,) in con.execute(
+            "SELECT created_at FROM posts WHERE status='failed'"):
+        try:
+            if datetime.fromisoformat(created).timestamp() >= now - window:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
+def check(con, now, dead, chat_fn=chat_alive,
+          rendered_fn=rendered_recently, failing_fn=buffer_failing):
+    """(broken list) given the still-dead services after restart attempts."""
+    broken = [f"{s} down" for s in dead]
+    if not chat_fn(now):
+        broken.append("sc-live: no chat messages in 10 min")
+    if ny_hour(now) in RENDER_HOURS and not rendered_fn(con, now):
+        broken.append("no clip rendered in 3h")
+    if failing_fn(con, now):
+        broken.append("Buffer posts failing")
+    return broken
+
+
+def _load_state():
+    try:
+        return json.load(open(STATE_FILE))
+    except Exception:
+        return {"status": "ok", "restarted": []}
+
+
+def run_check(now=None, con=None, active_fn=is_active, chat_fn=chat_alive,
+              rendered_fn=rendered_recently, failing_fn=buffer_failing,
+              restart_fn=restart, post=None):
+    """One watchdog pass. Restarts a dead service once; posts to Discord only
+    when the status changed. Returns (status, detail)."""
+    now = now if now is not None else time.time()
+    con = con or state.connect()
+    st = _load_state()
+    dead = [s for s in SERVICES if not active_fn(s)]
+    restarted = []
+    for s in dead:
+        if s in st["restarted"]:
+            continue                     # already tried once: broken now
+        restart_fn(s)
+        st["restarted"].append(s)
+        restarted.append(s)
+    still_dead = [s for s in SERVICES if not active_fn(s)]
+    broken = check(con, now, still_dead, chat_fn, rendered_fn, failing_fn)
+    status = "broken" if broken else "ok"
+    detail = "; ".join(broken) if broken else (
+        "restarted " + ",".join(restarted) if restarted else "all ok")
+    if status != st.get("status"):
+        try:
+            (post or _post_discord)(
+                f"[WATCHDOG] {status.upper()}: {detail}")
+        except Exception as e:
+            print(f"[sc-watchdog] alert failed: {e.__class__.__name__}",
+                  flush=True)
+    st["status"] = status
+    if status == "ok":
+        st["restarted"] = []
+    os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
+    with open(STATE_FILE, "w") as f:
+        json.dump(st, f)
+    print(f"[sc-watchdog] {status}: {detail}", flush=True)
+    return status, detail
+
+
+def _post_discord(content):
+    from clip_engine.publish import discord as post_discord
+    channel = post_discord._env("DISCORD_APPROVAL_CHANNEL")
+    token = post_discord._env("DISCORD_BOT_TOKEN")
+    import urllib.request
+    r = urllib.request.Request(
+        f"{post_discord.API}/channels/{channel}/messages",
+        data=json.dumps({"content": content}).encode(),
+        headers={"Authorization": "Bot " + token,
+                 "Content-Type": "application/json",
+                 "User-Agent": "stream-clipper/1.0"})
+    status, _ = post_discord._request(r)
+    print(f"[sc-watchdog] discord -> HTTP {status}", flush=True)
+    return status
+
+
+def main():
+    run_check()
+
+
+if __name__ == "__main__":
+    main()

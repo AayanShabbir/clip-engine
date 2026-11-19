@@ -9,7 +9,8 @@ sys.path.insert(0, "/home/zapitking/code/stream-clipper")
 import pytest
 
 from clip_engine.publish import veto_poll
-from clip_engine import assign, state
+from clip_engine.publish import scheduler as assign
+from clip_engine import store as state
 
 SC_DB = None
 UP_DB = None
@@ -21,7 +22,7 @@ def dbs(tmp_path, monkeypatch):
     SC_DB = str(tmp_path / "state.db")
     UP_DB = str(tmp_path / "posts.db")
     sc_con = state.connect(SC_DB)
-    from clip_engine.publish import db
+    from clip_engine.publish import uploader_db as db
     up_con = db.connect(UP_DB)
     # pending_veto row whose deadline already passed
     past = (datetime.now(timezone.utc) - timedelta(minutes=50)).isoformat()

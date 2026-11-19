@@ -5,7 +5,12 @@ import json
 
 import pytest
 
-from clip_engine import config, edit, facecam, qa, run, state
+from clip_engine import config
+from clip_engine.edit import render as edit
+from clip_engine.edit import layout as facecam
+from clip_engine.safety import qa
+from clip_engine.ops import run
+from clip_engine import store as state
 
 NOW_TS = 1700000000
 WORDS = [{"start": 0.0, "end": 1.0, "word": "yo", "prob": 0.9},
@@ -27,7 +32,8 @@ def test_owner_knobs():
     assert config.POST_SPACING_MIN == 90
     assert config.DAILY_TARGET == 30
     assert config.SPLIT_FACE_FRAC == 0.42
-    from clip_engine import captions, music
+    from clip_engine.edit import captions
+    from clip_engine.edit import music
     assert captions.SEAM_Y == int(1920 * 0.42)   # seam follows the 42% panel
     assert len(music.list_tracks()) >= 8         # phonk bed exists
 

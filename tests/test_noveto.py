@@ -9,7 +9,10 @@ sys.path.insert(0, "/home/zapitking/code/stream-clipper")
 
 import pytest
 
-from clip_engine import config, queue as scq, run, state
+from clip_engine import config
+from clip_engine.publish import queue as scq
+from clip_engine.ops import run
+from clip_engine import store as state
 
 NOW = datetime.now(timezone.utc).timestamp()
 NOW_ISO = datetime.now(timezone.utc).isoformat()
@@ -66,7 +69,7 @@ def test_ready_posts_immediately_no_veto_wait(db):
 
 
 def due_at_in_future(due_at):
-    from clip_engine.publish import buffer_post
+    from clip_engine.publish import buffer as buffer_post
     return (datetime.fromisoformat(due_at.replace("Z", "+00:00")).timestamp()
             >= NOW + buffer_post.LEAD_MIN * 60 - 1)
 

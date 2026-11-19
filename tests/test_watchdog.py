@@ -1,4 +1,4 @@
-"""sc.watchdog tests: check() composition, restart-once, alert only on
+"""clip_engine.ops.watchdog tests: check() composition, restart-once, alert only on
 status transitions."""
 import sys
 
@@ -7,7 +7,8 @@ sys.path.insert(0, "/home/zapitking/code/stream-clipper")
 
 import pytest
 
-from clip_engine import state, watchdog as wd
+from clip_engine import store as state
+from clip_engine.ops import watchdog as wd
 
 NOW = 1_700_000_000.0
 

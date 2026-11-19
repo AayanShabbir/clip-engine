@@ -4,7 +4,11 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from clip_engine.publish import buffer_post, cloudinary_up, config, db, discord_poll  # noqa: E402
+from clip_engine.publish import buffer as buffer_post  # noqa: E402
+from clip_engine.publish import hosting as cloudinary_up
+from clip_engine.publish import uploader_config as config
+from clip_engine.publish import uploader_db as db
+from clip_engine.publish import discord_poll
 
 # --- fixtures (no secrets) ---
 REACTS_OWNER_BOT = [
@@ -75,8 +79,8 @@ def test_buffer_payload_matches_docs_example():
 
 
 def test_dryrun_blocks_network_send(tmp_path, monkeypatch, capsys):
-    import clip_engine.publish.cloudinary_up as cu
-    import clip_engine.publish.buffer_post as bp
+    import clip_engine.publish.hosting as cu
+    import clip_engine.publish.buffer as bp
     # any real send must abort before creating a request
     called = []
 
@@ -97,7 +101,7 @@ def test_dryrun_blocks_network_send(tmp_path, monkeypatch, capsys):
 
 
 def test_dryrun_masks_api_key(capsys):
-    import clip_engine.publish.cloudinary_up as cu
+    import clip_engine.publish.hosting as cu
     cu.upload("x.mp4", "x", dryrun=True, conf=("demo", "1234", "shhh"))
     out = capsys.readouterr().out
     assert "1234" not in out and "shhh" not in out and 'api_key": "***"' in out

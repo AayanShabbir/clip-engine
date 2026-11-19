@@ -3,9 +3,9 @@ Description=GTA clip uploader loop (poll approvals, host on Cloudinary, Buffer p
 After=network-online.target
 
 [Service]
-ExecStart=/usr/bin/python3 -m clip_engine publisher
-WorkingDirectory=/home/zapitking/code
-Environment=PYTHONPATH=/home/zapitking/code
+ExecStart=/home/zapitking/code/gta-clipper/.venv/bin/python -u -m clip_engine uploader run
+WorkingDirectory=/home/zapitking/code/clip-engine
+Environment=PYTHONPATH=/home/zapitking/code/clip-engine
 Environment=DRYRUN=0
 Restart=on-failure
 RestartSec=30

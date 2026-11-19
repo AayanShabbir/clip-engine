@@ -5,7 +5,7 @@ After=network-online.target
 [Service]
 EnvironmentFile=/home/zapitking/.config/gta-clipper/secrets.env
 Environment=PYTHONPATH=/home/zapitking/code/clip-engine
-ExecStart=/usr/bin/python3 -u -m sc.queue
+ExecStart=/home/zapitking/code/gta-clipper/.venv/bin/python -u -m clip_engine publisher
 WorkingDirectory=/home/zapitking/code/clip-engine
 Restart=always
 RestartSec=30

@@ -1,1 +1,584 @@
-"""stream-clipper 30-min loop: ingest -> whisper/LLM -> render -> veto post."""\nimport glob\nimport json\nimport os\nimport shutil\nimport statistics\nimport subprocess\nimport sys\nimport time\nfrom datetime import datetime, timezone\n\nfrom clip_engine.publish import assign, config, edit, facecam, ingest, llm, nsfw, post_discord, qa, state\nfrom clip_engine.pick.transcribe as tr\n\nsys.path.insert(0, os.path.dirname(os.path.dirname(config.UPLOADER_DB)))\n\n\ndef now_iso():\n    return datetime.now(timezone.utc).isoformat()\n\n\ndef free_gb():\n    return shutil.disk_usage(config.ROOT).free / 1e9\n\n\ndef download_clip(url, clip_id, streamer):\n    os.makedirs(config.WORK_DIR, exist_ok=True)\n    out = os.path.join(config.WORK_DIR, f"{streamer}_{clip_id}.mp4")\n    r = subprocess.run(\n        ["yt-dlp", "--no-warnings", "-f",\n         "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080]/bv*+ba/b",\n         "--merge-output-format", "mp4", "-o", out, url],\n        capture_output=True, text=True, timeout=600)\n    if r.returncode != 0 or not os.path.exists(out):\n        raise RuntimeError(f"yt-dlp download failed: {r.stderr[-300:]}")\n    return out\n\n\ndef caption_frame(out, t=1.5):\n    os.makedirs(config.FRAMES_DIR, exist_ok=True)\n    frame = os.path.join(config.FRAMES_DIR, os.path.basename(out) + f".t{t}.png")\n    subprocess.run(["ffmpeg", "-y", "-ss", str(t), "-i", out, "-frames:v", "1", frame],\n                   capture_output=True)\n    return frame if os.path.exists(frame) else None\n\n\ndef probe(out):\n    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries",\n                        "format=duration,size", "-of", "csv=p=0", out],\n                       capture_output=True, text=True)\n    dur, size = (r.stdout.strip().split(",") + ["?", "?"])[:2]\n    return dur, size\n\n\ndef render_today(con, now=None):\n    now = now or time.time()\n    n = 0\n    for r in con.execute("SELECT created_at, status FROM posts"):\n        # vetoed/dropped posts are not 'good clips' against the daily target\n        if r[1] in ("vetoed", "dropped", "failed", "review"):\n            continue\n        try:\n            t = datetime.fromisoformat(r[0]).timestamp()\n        except (TypeError, ValueError):\n            continue\n        if t >= now - 86400:\n            n += 1\n    return n\n\n\ndef gta_vi_ever_seen(con):\n    return con.execute(\n        "SELECT 1 FROM clips WHERE category LIKE '%Grand Theft Auto VI%' LIMIT 1"\n    ).fetchone() is not None\n\n\ndef previews_recently_made(con, now):\n    """True if 3+ [PREVIEW] clips were rendered within the last 24h (render once/day)."""\n    n = con.execute(\n        "SELECT COUNT(*) FROM clips WHERE reason='preview' AND status='rendered'"\n        " AND listed_at >= ?", (int(now) - 86400,)).fetchone()[0]\n    return n >= 3\n\n\ndef ingest_tick(con):\n    """List top-20 last-24h clips per streamer via one batched GQL pass\n    (game name included — replaces yt-dlp listing + per-clip -J), filter,\n    store."""\n    try:\n        from clip_engine.sources.discover\n        discover.update_watchlist()\n    except Exception as e:\n        print(f"[sc] discover failed: {e.__class__.__name__}: {str(e)[:150]}",\n              flush=True)\n    streamers = ingest.read_watchlist()\n    rows = ingest.gql_clip_rows(streamers)\n    listed = {s: [] for s in streamers}\n    for r in rows:\n        listed[r["streamer"]].append(r)\n    ok, dropped = ingest.filter_basic(rows)\n    state.mark_clips(con, [r for r, _ in dropped], "skip", reason="duration/24h")\n    for r in state.unseen(con, ok):\n        if ingest.is_gta_vi_name(r["category"]):\n            r["category"] = "Grand Theft Auto VI"\n            state.mark_clips(con, [r], "candidate")\n        else:\n            state.mark_clips(con, [r], "skip",\n                             reason="category " + (r["category"] or "unknown"))\n    return listed\n\n\ndef score_one(con, clip_row, src=None):\n    """Download (unless given), NSFW gate, whisper, language/content gates,\n    anchored comedy score (51d2769 prompt) -> clips.comedy. Returns\n    (comedy, src); comedy None = hard-dropped (nsfw / no speech / language /\n    content filter). Below-floor comedy is marked dropped but still counts\n    for the tick's score distribution."""\n    cid, streamer = clip_row["id"], clip_row["streamer"]\n    try:\n        if src is None:\n            src = download_clip(clip_row["url"], cid, streamer)\n        status, score, detail = nsfw.gate(src)   # opennsfw2 + vision frames gate\n        print(f"[sc] {cid}: nsfw {detail}", flush=True)\n        if status != "ok":\n            st = "dropped" if status == "drop" else "review"\n            con.execute("UPDATE clips SET status=?, reason='nsfw', "\n                        "nsfw_score=? WHERE id=?", (st, score, cid))\n            con.commit()\n            print(f"[sc] {cid} {st}: nsfw ({detail})", flush=True)\n            return None, src\n        words, segs, dev, meta = tr.transcribe(src)\n        print(f"[sc] {cid}: whisper device={dev}", flush=True)\n        transcript = " ".join(w["word"] for w in words).strip()\n        if not tr.has_speech(words, segs):\n            con.execute("UPDATE clips SET status='dropped', reason='no speech' "\n                        "WHERE id=?", (cid,)); con.commit()\n            print(f"[sc] {cid} dropped: no speech", flush=True)\n            return None, src\n        if not tr.is_english(meta):\n            con.execute("UPDATE clips SET status='dropped', "\n                        "reason=? WHERE id=?",\n                        (f"language {meta.get('language')} "\n                         f"{meta.get('language_probability') or 0:.2f}", cid))\n            con.commit()\n            print(f"[sc] {cid} dropped: language {meta.get('language')} "\n                  f"{meta.get('language_probability') or 0:.2f}", flush=True)\n            return None, src\n        score = ingest.comedy_score(transcript, clip_row["views"])\n        if score["slurs"] or score["sexual"] or masks_has_slur(transcript):\n            con.execute("UPDATE clips SET status='dropped', reason='content filter' "\n                        "WHERE id=?", (cid,)); con.commit()\n            print(f"[sc] {cid} dropped: content filter", flush=True)\n            return None, src\n        comedy = score["comedy"]\n        if comedy < config.MIN_COMEDY:\n            con.execute("UPDATE clips SET comedy=?, status='dropped', "\n                        f"reason='comedy {comedy:.1f} < floor "\n                        f"{config.MIN_COMEDY:.0f}' WHERE id=?", (comedy, cid))\n            con.commit()\n            print(f"[sc] {cid}: comedy {comedy:.1f} below floor", flush=True)\n            return comedy, src\n        # words + trim window survive the tick boundary in a sidecar so the\n        # pick phase can render without re-whispering (cleaned up with work/)\n        start, end = tr.trim_window(words, clip_row["duration"] or 60.0)\n        os.makedirs(config.WORK_DIR, exist_ok=True)\n        with open(os.path.join(config.WORK_DIR, f"{cid}.words.json"), "w") as f:\n            json.dump({"words": words, "start": start, "end": end}, f)\n        con.execute("UPDATE clips SET comedy=?, status='scored' WHERE id=?",\n                    (comedy, cid)); con.commit()\n        print(f"[sc] {cid}: comedy {comedy:.1f}", flush=True)\n        return comedy, src\n    except Exception as e:\n        print(f"[sc] score {cid} failed: {e.__class__.__name__}: "\n              f"{str(e)[:200]}", flush=True)\n        con.execute("UPDATE clips SET status='error', reason=? WHERE id=?",\n                    (str(e)[:120], cid)); con.commit()\n        return None, src\n\n\ndef _scored_words(cid, src, clip_row):\n    """Words + trim window saved by score_one; falls back to a re-transcribe\n    when the sidecar aged out of work/ (>1h)."""\n    try:\n        with open(os.path.join(config.WORK_DIR, f"{cid}.words.json")) as f:\n            d = json.load(f)\n        return d["words"], d["start"], d["end"]\n    except (OSError, KeyError, TypeError, ValueError):\n        words, segs, dev, meta = tr.transcribe(src)\n        start, end = tr.trim_window(words, clip_row["duration"] or 60.0)\n        return words, start, end\n\n\ndef render_one(con, clip_row, accounts, src=None):\n    """Gameplay/face gates -> hook -> render -> final QA gate (one retry with\n    the obvious fix — a recomputed face box — when a panel failed) ->\n    Discord log + queue row. Returns True if queued for Buffer."""\n    cid, streamer = clip_row["id"], clip_row["streamer"]\n    try:\n        # one-writer transition: only a scored clip may render, so a\n        # concurrent transient unit can never double-render\n        cur = con.execute("UPDATE clips SET status='processing',"\n                          " processing_at=? WHERE id=? AND status='scored'",\n                          (time.time(), cid))\n        con.commit()\n        if cur.rowcount != 1:\n            return False\n        comedy = (con.execute("SELECT comedy FROM clips WHERE id=?",\n                              (cid,)).fetchone()[0] or 0.0)\n        if con.execute("SELECT 1 FROM posts WHERE clip_id=?",\n                       (cid,)).fetchone():\n            con.execute("UPDATE clips SET status='dropped', reason='already "\n                        "posted' WHERE id=?", (cid,)); con.commit()\n            print(f"[sc] {cid} dropped: already has a posts row", flush=True)\n            return False\n        if comedy < config.MIN_COMEDY:\n            con.execute("UPDATE clips SET status='dropped', "\n                        f"reason='comedy {comedy:.1f} < floor "\n                        f"{config.MIN_COMEDY:.0f}' WHERE id=?", (cid,))\n            con.commit()\n            print(f"[sc] {cid} dropped: comedy {comedy:.1f}", flush=True)\n            return False\n        if src is None or not os.path.exists(src):\n            src = download_clip(clip_row["url"], cid, streamer)\n        words, start, end = _scored_words(cid, src, clip_row)\n        # v3 moment gate: real gameplay only, no menus/loading screens; and a\n        # burned-in streamer caption overlay would double the subtitle track\n        gameplay, captions_overlay = qa.moment_gate(src)\n        if not gameplay:\n            con.execute("UPDATE clips SET status='dropped', "\n                        "reason='not live gameplay (menu/loading)' WHERE id=?",\n                        (cid,)); con.commit()\n            print(f"[sc] {cid} dropped: not live gameplay", flush=True)\n            return False\n        if captions_overlay:\n            con.execute("UPDATE clips SET status='dropped', "\n                        "reason='streamer caption overlay' WHERE id=?",\n                        (cid,)); con.commit()\n            print(f"[sc] {cid} dropped: streamer caption overlay", flush=True)\n            return False\n        # v3 face gate: no confident headshot -> not posted (no full-frame)\n        box = facecam.require_face(streamer, src)\n        if not box:\n            con.execute("UPDATE clips SET status='dropped', "\n                        "reason='no confident face' WHERE id=?",\n                        (cid,)); con.commit()\n            print(f"[sc] {cid} dropped: no confident face", flush=True)\n            return False\n        transcript = " ".join(w["word"] for w in words).strip()\n        payload = llm.hook_for(transcript, streamer=streamer)\n        hook = payload["hook"]\n        if not hook:\n            con.execute("UPDATE clips SET status='dropped', "\n                        "reason='no unique hook' WHERE id=?",\n                        (cid,)); con.commit()\n            print(f"[sc] {cid} dropped: no unique hook", flush=True)\n            return False\n        out = os.path.join(config.CLIPS_DIR, f"{streamer}_{cid}.mp4")\n        os.makedirs(config.CLIPS_DIR, exist_ok=True)\n        edit.render(src, out, start, end, words, "split", box, streamer,\n                    hook=hook, credit=f"twitch.tv/{streamer}")\n        track = ""\n        try:\n            track = open(out + ".music.txt").read().strip()\n        except OSError:\n            pass\n        dur, size = probe(out)\n        try:\n            ok_probe = float(dur) > 0\n        except ValueError:\n            ok_probe = False\n        if not ok_probe:\n            if os.path.exists(out):\n                os.remove(out)\n            raise RuntimeError(f"ffprobe cannot read rendered output (dur={dur!r})")\n        caption_frame(out, t=min(1.5, (end - start) / 2))\n        # v3 final QA gate: FAIL = retry once with the obvious fix, then drop\n        passed, letters, verdict = qa.gate(out)\n        if not passed:\n            # the model's reason in words, for the overseer log\n            print(f"[sc] {cid} qa FAIL {''.join(letters)}: {verdict}",\n                  flush=True)\n            if {"a", "d"} & set(letters):   # face/gameplay panel: stale box\n                try:\n                    box2 = facecam.facecam_box(streamer, src, force=True)\n                    if box2 and facecam.validate_box(box2, src):\n                        print(f"[sc] {cid}: qa retry with recomputed face box",\n                              flush=True)\n                        edit.render(src, out, start, end, words, "split", box2,\n                                    streamer, hook=hook,\n                                    credit=f"twitch.tv/{streamer}")\n                        passed, letters, verdict = qa.gate(out)\n                except Exception as e:\n                    print(f"[sc] {cid}: qa retry failed: "\n                          f"{e.__class__.__name__}", flush=True)\n        views = clip_row["views"] or 0\n        text = (f"{hook} 🎥 twitch.tv/{streamer} "\n                f"#gta6 #gta #twitch #{streamer.lower()} #fyp")\n        sidecar = {"clip_id": cid, "streamer": streamer, "title": clip_row["title"],\n                   "views": views, "comedy": comedy, "hook": hook, "text": text,\n                   "layout": "split", "start": start, "end": end,\n                   "credit": f"twitch.tv/{streamer}", "music": track,\n                   "qa": verdict, "qa_letters": letters,\n                   "candidates": payload["candidates"], "style": "v3"}\n        with open(out + ".json", "w") as f:\n            json.dump(sidecar, f, indent=1)\n        for t in (1, 5):    # v3 frames for the owner's check\n            caption_frame(out, t=t)\n        if not passed:\n            con.execute("UPDATE clips SET status='dropped', reason=? WHERE id=?",\n                        (f"qa FAIL {''.join(letters)}: {verdict[:90]}", cid))\n            con.commit()\n            print(f"[sc] {cid} dropped: qa FAIL {''.join(letters)} "\n                  f"after retry", flush=True)\n            return False\n        idx, ch = assign.pick(con, accounts)\n        # NO VETO: checks passed -> straight to the queue (no 45-min wait);\n        # queue posts to Buffer then edits this message into the [POSTED] log\n        if idx is not None:\n            content = f"[STREAM] {hook} | {streamer} | {views} views | account {idx + 1}"\n        else:\n            # account capped/spacing: still post for approval, but never queue\n            content = f"[STREAM] {hook} | {streamer} | {views} views | review"\n        status, mid = post_discord.post_for_review(out, content)\n        if mid and status in (200, 201):\n            row = {"clip_id": cid, "path": out, "streamer": streamer,\n                   "views": views, "comedy": comedy, "hook": hook,\n                   "text": text, "layout": "split",\n                   "start": start, "end": end}\n            if idx is not None:\n                assign.write_row(con, row, ch["id"], idx, status="ready")\n            else:\n                assign.write_row(con, row, None, None, status="review")\n            con.execute(\n                "UPDATE posts SET discord_message_id=? WHERE clip_id=?", (mid, cid))\n            con.commit()\n        else:\n            # no approval message -> it would never reach the veto/queue path\n            con.execute("UPDATE clips SET status='error', reason=? WHERE id=?",\n                        (f"discord post HTTP {status}", cid))\n            con.commit()\n            print(f"[sc] {cid}: discord post failed HTTP {status}", flush=True)\n            return False\n        con.execute("UPDATE clips SET status='rendered' WHERE id=?", (cid,))\n        con.commit()\n        print(f"[sc] rendered {cid} ({streamer}, {views} views, comedy {comedy:.1f}, "\n              f"split, {start:.1f}-{end:.1f}s) -> HTTP {status}", flush=True)\n        return True\n    except Exception as e:\n        print(f"[sc] render {cid} failed: {e.__class__.__name__}: "\n              f"{str(e)[:200]}", flush=True)\n        con.execute("UPDATE clips SET status='error', reason=? WHERE id=?",\n                    (str(e)[:120], cid)); con.commit()\n        return False\n\n\ndef process_one(con, clip_row, accounts, src=None):\n    """One clip end to end (live spikes, transient runs, tests): score, then\n    render if the floor holds. Deletes the source afterwards."""\n    try:\n        comedy, src = score_one(con, clip_row, src=src)\n        if comedy is None:\n            return False\n        return render_one(con, clip_row, accounts, src=src)\n    finally:\n        if src and os.path.exists(src):\n            os.remove(src)   # keep disk: source download is deleted after render\n\n\ndef masks_has_slur(text):\n    from clip_engine.safety.masks\n    return masks.has_slur(text)\n\n\ndef preview_fallback(con, accounts):\n    """STOP/ESCALATE path: no GTA VI clips yet — render 3 [PREVIEW] clips from\n    best non-GTA-VI clips, posted to Discord but never queued to Buffer."""\n    rows = con.execute(\n        "SELECT * FROM clips WHERE status='skip' AND reason LIKE 'category%' "\n        "ORDER BY views DESC LIMIT 3").fetchall()\n    made = 0\n    for clip_row in rows:\n        src = None\n        try:\n            src = download_clip(clip_row["url"], clip_row["id"], clip_row["streamer"])\n            words, segs, dev, meta = tr.transcribe(src)\n            if not tr.has_speech(words, segs) or not tr.is_english(meta):\n                continue\n            start, end = tr.trim_window(words, clip_row["duration"] or 60.0)\n            box = facecam.facecam_box(clip_row["streamer"], src)\n            if box and not facecam.validate_box(box, src):\n                box = None\n            layout = "split" if box else "full"\n            hook = edit.hook_for(" ".join(w["word"] for w in words))\n            out = os.path.join(config.CLIPS_DIR,\n                               f"preview_{clip_row['streamer']}_{clip_row['id']}.mp4")\n            edit.render(src, out, start, end, words, layout, box,\n                        clip_row["streamer"], hook=hook,\n                        credit=f"twitch.tv/{clip_row['streamer']}")\n            caption_frame(out, t=1.5)\n            post_discord.post_for_review(\n                out, f"[PREVIEW] {hook} | {clip_row['streamer']} | "\n                     f"{clip_row['views']} views | NOT queued (no GTA VI clips yet)")\n            con.execute("UPDATE clips SET status='rendered', reason='preview' "\n                        "WHERE id=?", (clip_row["id"],))\n            con.commit()\n            made += 1\n        except Exception as e:\n            print(f"[sc] preview failed: {e.__class__.__name__}: {str(e)[:200]}",\n                  flush=True)\n        finally:\n            if src and os.path.exists(src):\n                os.remove(src)\n    return made\n\n\ndef cleanup(con):\n    # rendered clips older than 7 days + stale work files\n    cutoff = time.time() - config.KEEP_RENDERED_DAYS * 86400\n    for p in glob.glob(os.path.join(config.CLIPS_DIR, "*.mp4")):\n        if os.path.getmtime(p) < cutoff:\n            os.remove(p)\n            print(f"[sc] cleanup: removed old clip {os.path.basename(p)}", flush=True)\n    for p in glob.glob(os.path.join(config.WORK_DIR, "*")):\n        if os.path.isdir(p):\n            continue                  # work/live etc. are the watcher's dirs\n        if os.path.getmtime(p) < time.time() - 3600:\n            os.remove(p)\n\n\ndef over_target(con):\n    """Day's target of rendered good clips already met."""\n    return render_today(con) >= config.DAILY_TARGET\n\n\ndef rel_rank(row):\n    """Relative pick key, best first: (comedy, chat-spike strength, views).\n    Spike tokens are the confirmed laugh signal; views are the fallback."""\n    try:\n        spike = json.loads(row["spike"]).get("tokens", 0) if row["spike"] else 0\n    except (ValueError, TypeError):\n        spike = 0\n    return (row["comedy"] or 0.0, spike or 0, row["views"] or 0)\n\n\ndef slots_needed(con, accounts, now=None):\n    """How many good clips to render now: keep the next SLOTS_PER_ACCOUNT\n    posting slots of every account filled (upcoming = rows rendered/queued\n    within the 24h cap window), never above the account's daily cap."""\n    now = now if now is not None else time.time()\n    need = 0\n    for ch in accounts:\n        cap = ch.get("cap_per_day", config.DAILY_CAP_PER_ACCOUNT)\n        upcoming = 0\n        posted_today = 0\n        for r in con.execute(\n                "SELECT status, created_at FROM posts WHERE channel_id=?",\n                (ch["id"],)):\n            if r["status"] not in ("pending_veto", "ready", "hosted",\n                                   "buffered", "sent"):\n                continue\n            try:\n                t = datetime.fromisoformat(r["created_at"]).timestamp()\n            except (TypeError, ValueError):\n                t = now\n            if t >= now - 86400:\n                posted_today += 1\n                if r["status"] != "sent":\n                    upcoming += 1      # still waiting to be sent by Buffer\n        # render to fill the free upcoming slots, never past the daily cap\n        need += max(0, min(config.SLOTS_PER_ACCOUNT, cap - posted_today)\n                    - upcoming)\n    return need\n\n\ndef tick(process_limit=None):\n    con = state.connect()\n    accounts = assign.load_accounts()\n    if free_gb() < config.MIN_FREE_GB:\n        print(f"[sc] disk {free_gb():.0f}GB < {config.MIN_FREE_GB}GB; cleaning only",\n              flush=True)\n        cleanup(con)\n        return\n    counts = ingest_tick(con)\n    state.reset_stale_claims(con)\n    cands = con.execute(\n        "SELECT * FROM clips WHERE status IN ('candidate','scored')").fetchall()\n    ranked = ingest.rank_candidates(cands, set(ingest.read_watchlist()))\n    print(f"[sc] tick: {len(counts)} streamers listed, "\n          f"{sum(len(v) for v in counts.values())} clips in 24h, "\n          f"{len(cands)} candidates (scoring all, cap {config.SCORE_PER_TICK}/tick)",\n          flush=True)\n    if not ranked and not gta_vi_ever_seen(con) and not previews_recently_made(con, time.time()):\n        made = preview_fallback(con, accounts)\n        if made:\n            print(f"[sc] ESCALATE: no GTA VI clips yet; made {made} [PREVIEW] clips",\n                  flush=True)\n    # scoring phase: whisper + the anchored comedy prompt on every candidate\n    srcs = {}                     # clip_id -> downloaded source this tick\n    vals = []                     # comedy scores seen this tick\n    for clip_row in ranked:\n        if len(srcs) >= config.SCORE_PER_TICK:\n            break\n        if clip_row["status"] == "scored":\n            if clip_row["comedy"] is not None:\n                vals.append(clip_row["comedy"])\n            continue\n        if clip_row["listed_at"] and state.live_overlap(\n                con, clip_row["streamer"], clip_row["listed_at"]):\n            # never post the same moment twice: a live clip already covers it\n            con.execute("UPDATE clips SET status='skip',"\n                        " reason='overlaps live clip' WHERE id=?",\n                        (clip_row["id"],))\n            con.commit()\n            print(f"[sc] {clip_row['id']}: overlaps a live clip, skipping",\n                  flush=True)\n            continue\n        if not state.claim(con, clip_row["id"]):\n            print(f"[sc] {clip_row['id']}: already claimed, skipping", flush=True)\n            continue\n        comedy, src = score_one(con, clip_row)\n        if src:\n            srcs[clip_row["id"]] = src\n        if comedy is not None:\n            vals.append(comedy)\n    # overseer log: the tick's score distribution\n    if vals:\n        v = sorted(vals)\n        p90 = v[min(len(v) - 1, int(0.9 * (len(v) - 1)))]\n        print(f"[sc] comedy distribution: n={len(v)} min={v[0]:.1f} "\n              f"median={statistics.median(v):.1f} p90={p90:.1f} "\n              f"(floor {config.MIN_COMEDY:.0f})", flush=True)\n    # relative pick: render the top-ranked scored clips (comedy, spike, views)\n    # until each account's next 2 posting slots are filled\n    need = slots_needed(con, accounts)\n    if process_limit is not None:\n        need = min(need, process_limit)\n    picked = [r for r in (dict(x) for x in con.execute(\n        "SELECT * FROM clips WHERE status='scored'").fetchall())\n        if (r["comedy"] or 0) >= config.MIN_COMEDY]\n    picked.sort(key=rel_rank, reverse=True)\n    if over_target(con):\n        need = 0\n        print("[sc] daily target met", flush=True)\n    print(f"[sc] relative pick: {len(picked)} scored >= floor "\n          f"{config.MIN_COMEDY:.0f}, {need} posting slots to fill", flush=True)\n    done = 0\n    for clip_row in picked:\n        if done >= need:\n            break\n        if render_one(con, clip_row, accounts, src=srcs.get(clip_row["id"])):\n            done += 1\n    for p in srcs.values():       # sources do not survive the tick\n        if os.path.exists(p):\n            os.remove(p)\n    cleanup(con)\n    con.close()\n\n\ndef main():\n    if len(sys.argv) > 1 and sys.argv[1] in ("once", "--once"):\n        n = int(sys.argv[2]) if len(sys.argv) > 2 else config.RENDER_PER_TICK\n        tick(process_limit=n)\n        return\n    print("[sc] stream-clipper loop started", flush=True)\n    while True:\n        try:\n            tick()\n        except Exception as e:\n            print(f"[sc] tick failed: {e.__class__.__name__}: {str(e)[:300]}",\n                  flush=True)\n        time.sleep(1800)\n\n\nif __name__ == "__main__":\n    main()\n
+"""stream-clipper 30-min loop: ingest -> whisper/LLM -> render -> veto post."""
+import glob
+import json
+import os
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+
+from clip_engine.publish import scheduler as assign
+from clip_engine import config
+from clip_engine.edit import render as edit
+from clip_engine.edit import layout as facecam
+from clip_engine.sources import twitch_clips as ingest
+from clip_engine.pick import comedy as llm
+from clip_engine.safety import nsfw
+from clip_engine.publish import discord as post_discord
+from clip_engine.safety import qa
+from clip_engine import store as state
+from clip_engine.pick import transcribe as tr
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(config.UPLOADER_DB)))
+
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def free_gb():
+    return shutil.disk_usage(config.ROOT).free / 1e9
+
+
+def download_clip(url, clip_id, streamer):
+    os.makedirs(config.WORK_DIR, exist_ok=True)
+    out = os.path.join(config.WORK_DIR, f"{streamer}_{clip_id}.mp4")
+    r = subprocess.run(
+        ["yt-dlp", "--no-warnings", "-f",
+         "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080]/bv*+ba/b",
+         "--merge-output-format", "mp4", "-o", out, url],
+        capture_output=True, text=True, timeout=600)
+    if r.returncode != 0 or not os.path.exists(out):
+        raise RuntimeError(f"yt-dlp download failed: {r.stderr[-300:]}")
+    return out
+
+
+def caption_frame(out, t=1.5):
+    os.makedirs(config.FRAMES_DIR, exist_ok=True)
+    frame = os.path.join(config.FRAMES_DIR, os.path.basename(out) + f".t{t}.png")
+    subprocess.run(["ffmpeg", "-y", "-ss", str(t), "-i", out, "-frames:v", "1", frame],
+                   capture_output=True)
+    return frame if os.path.exists(frame) else None
+
+
+def probe(out):
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
+                        "format=duration,size", "-of", "csv=p=0", out],
+                       capture_output=True, text=True)
+    dur, size = (r.stdout.strip().split(",") + ["?", "?"])[:2]
+    return dur, size
+
+
+def render_today(con, now=None):
+    now = now or time.time()
+    n = 0
+    for r in con.execute("SELECT created_at, status FROM posts"):
+        # vetoed/dropped posts are not 'good clips' against the daily target
+        if r[1] in ("vetoed", "dropped", "failed", "review"):
+            continue
+        try:
+            t = datetime.fromisoformat(r[0]).timestamp()
+        except (TypeError, ValueError):
+            continue
+        if t >= now - 86400:
+            n += 1
+    return n
+
+
+def gta_vi_ever_seen(con):
+    return con.execute(
+        "SELECT 1 FROM clips WHERE category LIKE '%Grand Theft Auto VI%' LIMIT 1"
+    ).fetchone() is not None
+
+
+def previews_recently_made(con, now):
+    """True if 3+ [PREVIEW] clips were rendered within the last 24h (render once/day)."""
+    n = con.execute(
+        "SELECT COUNT(*) FROM clips WHERE reason='preview' AND status='rendered'"
+        " AND listed_at >= ?", (int(now) - 86400,)).fetchone()[0]
+    return n >= 3
+
+
+def ingest_tick(con):
+    """List top-20 last-24h clips per streamer via one batched GQL pass
+    (game name included — replaces yt-dlp listing + per-clip -J), filter,
+    store."""
+    try:
+        from clip_engine.sources import twitch_discover as discover
+        discover.update_watchlist()
+    except Exception as e:
+        print(f"[sc] discover failed: {e.__class__.__name__}: {str(e)[:150]}",
+              flush=True)
+    streamers = ingest.read_watchlist()
+    rows = ingest.gql_clip_rows(streamers)
+    listed = {s: [] for s in streamers}
+    for r in rows:
+        listed[r["streamer"]].append(r)
+    ok, dropped = ingest.filter_basic(rows)
+    state.mark_clips(con, [r for r, _ in dropped], "skip", reason="duration/24h")
+    for r in state.unseen(con, ok):
+        if ingest.is_gta_vi_name(r["category"]):
+            r["category"] = "Grand Theft Auto VI"
+            state.mark_clips(con, [r], "candidate")
+        else:
+            state.mark_clips(con, [r], "skip",
+                             reason="category " + (r["category"] or "unknown"))
+    return listed
+
+
+def score_one(con, clip_row, src=None):
+    """Download (unless given), NSFW gate, whisper, language/content gates,
+    anchored comedy score (51d2769 prompt) -> clips.comedy. Returns
+    (comedy, src); comedy None = hard-dropped (nsfw / no speech / language /
+    content filter). Below-floor comedy is marked dropped but still counts
+    for the tick's score distribution."""
+    cid, streamer = clip_row["id"], clip_row["streamer"]
+    try:
+        if src is None:
+            src = download_clip(clip_row["url"], cid, streamer)
+        status, score, detail = nsfw.gate(src)   # opennsfw2 + vision frames gate
+        print(f"[sc] {cid}: nsfw {detail}", flush=True)
+        if status != "ok":
+            st = "dropped" if status == "drop" else "review"
+            con.execute("UPDATE clips SET status=?, reason='nsfw', "
+                        "nsfw_score=? WHERE id=?", (st, score, cid))
+            con.commit()
+            print(f"[sc] {cid} {st}: nsfw ({detail})", flush=True)
+            return None, src
+        words, segs, dev, meta = tr.transcribe(src)
+        print(f"[sc] {cid}: whisper device={dev}", flush=True)
+        transcript = " ".join(w["word"] for w in words).strip()
+        if not tr.has_speech(words, segs):
+            con.execute("UPDATE clips SET status='dropped', reason='no speech' "
+                        "WHERE id=?", (cid,)); con.commit()
+            print(f"[sc] {cid} dropped: no speech", flush=True)
+            return None, src
+        if not tr.is_english(meta):
+            con.execute("UPDATE clips SET status='dropped', "
+                        "reason=? WHERE id=?",
+                        (f"language {meta.get('language')} "
+                         f"{meta.get('language_probability') or 0:.2f}", cid))
+            con.commit()
+            print(f"[sc] {cid} dropped: language {meta.get('language')} "
+                  f"{meta.get('language_probability') or 0:.2f}", flush=True)
+            return None, src
+        score = ingest.comedy_score(transcript, clip_row["views"])
+        if score["slurs"] or score["sexual"] or masks_has_slur(transcript):
+            con.execute("UPDATE clips SET status='dropped', reason='content filter' "
+                        "WHERE id=?", (cid,)); con.commit()
+            print(f"[sc] {cid} dropped: content filter", flush=True)
+            return None, src
+        comedy = score["comedy"]
+        if comedy < config.MIN_COMEDY:
+            con.execute("UPDATE clips SET comedy=?, status='dropped', "
+                        f"reason='comedy {comedy:.1f} < floor "
+                        f"{config.MIN_COMEDY:.0f}' WHERE id=?", (comedy, cid))
+            con.commit()
+            print(f"[sc] {cid}: comedy {comedy:.1f} below floor", flush=True)
+            return comedy, src
+        # words + trim window survive the tick boundary in a sidecar so the
+        # pick phase can render without re-whispering (cleaned up with work/)
+        start, end = tr.trim_window(words, clip_row["duration"] or 60.0)
+        os.makedirs(config.WORK_DIR, exist_ok=True)
+        with open(os.path.join(config.WORK_DIR, f"{cid}.words.json"), "w") as f:
+            json.dump({"words": words, "start": start, "end": end}, f)
+        con.execute("UPDATE clips SET comedy=?, status='scored' WHERE id=?",
+                    (comedy, cid)); con.commit()
+        print(f"[sc] {cid}: comedy {comedy:.1f}", flush=True)
+        return comedy, src
+    except Exception as e:
+        print(f"[sc] score {cid} failed: {e.__class__.__name__}: "
+              f"{str(e)[:200]}", flush=True)
+        con.execute("UPDATE clips SET status='error', reason=? WHERE id=?",
+                    (str(e)[:120], cid)); con.commit()
+        return None, src
+
+
+def _scored_words(cid, src, clip_row):
+    """Words + trim window saved by score_one; falls back to a re-transcribe
+    when the sidecar aged out of work/ (>1h)."""
+    try:
+        with open(os.path.join(config.WORK_DIR, f"{cid}.words.json")) as f:
+            d = json.load(f)
+        return d["words"], d["start"], d["end"]
+    except (OSError, KeyError, TypeError, ValueError):
+        words, segs, dev, meta = tr.transcribe(src)
+        start, end = tr.trim_window(words, clip_row["duration"] or 60.0)
+        return words, start, end
+
+
+def render_one(con, clip_row, accounts, src=None):
+    """Gameplay/face gates -> hook -> render -> final QA gate (one retry with
+    the obvious fix — a recomputed face box — when a panel failed) ->
+    Discord log + queue row. Returns True if queued for Buffer."""
+    cid, streamer = clip_row["id"], clip_row["streamer"]
+    try:
+        # one-writer transition: only a scored clip may render, so a
+        # concurrent transient unit can never double-render
+        cur = con.execute("UPDATE clips SET status='processing',"
+                          " processing_at=? WHERE id=? AND status='scored'",
+                          (time.time(), cid))
+        con.commit()
+        if cur.rowcount != 1:
+            return False
+        comedy = (con.execute("SELECT comedy FROM clips WHERE id=?",
+                              (cid,)).fetchone()[0] or 0.0)
+        if con.execute("SELECT 1 FROM posts WHERE clip_id=?",
+                       (cid,)).fetchone():
+            con.execute("UPDATE clips SET status='dropped', reason='already "
+                        "posted' WHERE id=?", (cid,)); con.commit()
+            print(f"[sc] {cid} dropped: already has a posts row", flush=True)
+            return False
+        if comedy < config.MIN_COMEDY:
+            con.execute("UPDATE clips SET status='dropped', "
+                        f"reason='comedy {comedy:.1f} < floor "
+                        f"{config.MIN_COMEDY:.0f}' WHERE id=?", (cid,))
+            con.commit()
+            print(f"[sc] {cid} dropped: comedy {comedy:.1f}", flush=True)
+            return False
+        if src is None or not os.path.exists(src):
+            src = download_clip(clip_row["url"], cid, streamer)
+        words, start, end = _scored_words(cid, src, clip_row)
+        # v3 moment gate: real gameplay only, no menus/loading screens; and a
+        # burned-in streamer caption overlay would double the subtitle track
+        gameplay, captions_overlay = qa.moment_gate(src)
+        if not gameplay:
+            con.execute("UPDATE clips SET status='dropped', "
+                        "reason='not live gameplay (menu/loading)' WHERE id=?",
+                        (cid,)); con.commit()
+            print(f"[sc] {cid} dropped: not live gameplay", flush=True)
+            return False
+        if captions_overlay:
+            con.execute("UPDATE clips SET status='dropped', "
+                        "reason='streamer caption overlay' WHERE id=?",
+                        (cid,)); con.commit()
+            print(f"[sc] {cid} dropped: streamer caption overlay", flush=True)
+            return False
+        # v3 face gate: no confident headshot -> not posted (no full-frame)
+        box = facecam.require_face(streamer, src)
+        if not box:
+            con.execute("UPDATE clips SET status='dropped', "
+                        "reason='no confident face' WHERE id=?",
+                        (cid,)); con.commit()
+            print(f"[sc] {cid} dropped: no confident face", flush=True)
+            return False
+        transcript = " ".join(w["word"] for w in words).strip()
+        payload = llm.hook_for(transcript, streamer=streamer)
+        hook = payload["hook"]
+        if not hook:
+            con.execute("UPDATE clips SET status='dropped', "
+                        "reason='no unique hook' WHERE id=?",
+                        (cid,)); con.commit()
+            print(f"[sc] {cid} dropped: no unique hook", flush=True)
+            return False
+        out = os.path.join(config.CLIPS_DIR, f"{streamer}_{cid}.mp4")
+        os.makedirs(config.CLIPS_DIR, exist_ok=True)
+        edit.render(src, out, start, end, words, "split", box, streamer,
+                    hook=hook, credit=f"twitch.tv/{streamer}")
+        track = ""
+        try:
+            track = open(out + ".music.txt").read().strip()
+        except OSError:
+            pass
+        dur, size = probe(out)
+        try:
+            ok_probe = float(dur) > 0
+        except ValueError:
+            ok_probe = False
+        if not ok_probe:
+            if os.path.exists(out):
+                os.remove(out)
+            raise RuntimeError(f"ffprobe cannot read rendered output (dur={dur!r})")
+        caption_frame(out, t=min(1.5, (end - start) / 2))
+        # v3 final QA gate: FAIL = retry once with the obvious fix, then drop
+        passed, letters, verdict = qa.gate(out)
+        if not passed:
+            # the model's reason in words, for the overseer log
+            print(f"[sc] {cid} qa FAIL {''.join(letters)}: {verdict}",
+                  flush=True)
+            if {"a", "d"} & set(letters):   # face/gameplay panel: stale box
+                try:
+                    box2 = facecam.facecam_box(streamer, src, force=True)
+                    if box2 and facecam.validate_box(box2, src):
+                        print(f"[sc] {cid}: qa retry with recomputed face box",
+                              flush=True)
+                        edit.render(src, out, start, end, words, "split", box2,
+                                    streamer, hook=hook,
+                                    credit=f"twitch.tv/{streamer}")
+                        passed, letters, verdict = qa.gate(out)
+                except Exception as e:
+                    print(f"[sc] {cid}: qa retry failed: "
+                          f"{e.__class__.__name__}", flush=True)
+        views = clip_row["views"] or 0
+        text = (f"{hook} 🎥 twitch.tv/{streamer} "
+                f"#gta6 #gta #twitch #{streamer.lower()} #fyp")
+        sidecar = {"clip_id": cid, "streamer": streamer, "title": clip_row["title"],
+                   "views": views, "comedy": comedy, "hook": hook, "text": text,
+                   "layout": "split", "start": start, "end": end,
+                   "credit": f"twitch.tv/{streamer}", "music": track,
+                   "qa": verdict, "qa_letters": letters,
+                   "candidates": payload["candidates"], "style": "v3"}
+        with open(out + ".json", "w") as f:
+            json.dump(sidecar, f, indent=1)
+        for t in (1, 5):    # v3 frames for the owner's check
+            caption_frame(out, t=t)
+        if not passed:
+            con.execute("UPDATE clips SET status='dropped', reason=? WHERE id=?",
+                        (f"qa FAIL {''.join(letters)}: {verdict[:90]}", cid))
+            con.commit()
+            print(f"[sc] {cid} dropped: qa FAIL {''.join(letters)} "
+                  f"after retry", flush=True)
+            return False
+        idx, ch = assign.pick(con, accounts)
+        # NO VETO: checks passed -> straight to the queue (no 45-min wait);
+        # queue posts to Buffer then edits this message into the [POSTED] log
+        if idx is not None:
+            content = f"[STREAM] {hook} | {streamer} | {views} views | account {idx + 1}"
+        else:
+            # account capped/spacing: still post for approval, but never queue
+            content = f"[STREAM] {hook} | {streamer} | {views} views | review"
+        status, mid = post_discord.post_for_review(out, content)
+        if mid and status in (200, 201):
+            row = {"clip_id": cid, "path": out, "streamer": streamer,
+                   "views": views, "comedy": comedy, "hook": hook,
+                   "text": text, "layout": "split",
+                   "start": start, "end": end}
+            if idx is not None:
+                assign.write_row(con, row, ch["id"], idx, status="ready")
+            else:
+                assign.write_row(con, row, None, None, status="review")
+            con.execute(
+                "UPDATE posts SET discord_message_id=? WHERE clip_id=?", (mid, cid))
+            con.commit()
+        else:
+            # no approval message -> it would never reach the veto/queue path
+            con.execute("UPDATE clips SET status='error', reason=? WHERE id=?",
+                        (f"discord post HTTP {status}", cid))
+            con.commit()
+            print(f"[sc] {cid}: discord post failed HTTP {status}", flush=True)
+            return False
+        con.execute("UPDATE clips SET status='rendered' WHERE id=?", (cid,))
+        con.commit()
+        print(f"[sc] rendered {cid} ({streamer}, {views} views, comedy {comedy:.1f}, "
+              f"split, {start:.1f}-{end:.1f}s) -> HTTP {status}", flush=True)
+        return True
+    except Exception as e:
+        print(f"[sc] render {cid} failed: {e.__class__.__name__}: "
+              f"{str(e)[:200]}", flush=True)
+        con.execute("UPDATE clips SET status='error', reason=? WHERE id=?",
+                    (str(e)[:120], cid)); con.commit()
+        return False
+
+
+def process_one(con, clip_row, accounts, src=None):
+    """One clip end to end (live spikes, transient runs, tests): score, then
+    render if the floor holds. Deletes the source afterwards."""
+    try:
+        comedy, src = score_one(con, clip_row, src=src)
+        if comedy is None:
+            return False
+        return render_one(con, clip_row, accounts, src=src)
+    finally:
+        if src and os.path.exists(src):
+            os.remove(src)   # keep disk: source download is deleted after render
+
+
+def masks_has_slur(text):
+    from clip_engine.safety import masks
+    return masks.has_slur(text)
+
+
+def preview_fallback(con, accounts):
+    """STOP/ESCALATE path: no GTA VI clips yet — render 3 [PREVIEW] clips from
+    best non-GTA-VI clips, posted to Discord but never queued to Buffer."""
+    rows = con.execute(
+        "SELECT * FROM clips WHERE status='skip' AND reason LIKE 'category%' "
+        "ORDER BY views DESC LIMIT 3").fetchall()
+    made = 0
+    for clip_row in rows:
+        src = None
+        try:
+            src = download_clip(clip_row["url"], clip_row["id"], clip_row["streamer"])
+            words, segs, dev, meta = tr.transcribe(src)
+            if not tr.has_speech(words, segs) or not tr.is_english(meta):
+                continue
+            start, end = tr.trim_window(words, clip_row["duration"] or 60.0)
+            box = facecam.facecam_box(clip_row["streamer"], src)
+            if box and not facecam.validate_box(box, src):
+                box = None
+            layout = "split" if box else "full"
+            hook = edit.hook_for(" ".join(w["word"] for w in words))
+            out = os.path.join(config.CLIPS_DIR,
+                               f"preview_{clip_row['streamer']}_{clip_row['id']}.mp4")
+            edit.render(src, out, start, end, words, layout, box,
+                        clip_row["streamer"], hook=hook,
+                        credit=f"twitch.tv/{clip_row['streamer']}")
+            caption_frame(out, t=1.5)
+            post_discord.post_for_review(
+                out, f"[PREVIEW] {hook} | {clip_row['streamer']} | "
+                     f"{clip_row['views']} views | NOT queued (no GTA VI clips yet)")
+            con.execute("UPDATE clips SET status='rendered', reason='preview' "
+                        "WHERE id=?", (clip_row["id"],))
+            con.commit()
+            made += 1
+        except Exception as e:
+            print(f"[sc] preview failed: {e.__class__.__name__}: {str(e)[:200]}",
+                  flush=True)
+        finally:
+            if src and os.path.exists(src):
+                os.remove(src)
+    return made
+
+
+def cleanup(con):
+    # rendered clips older than 7 days + stale work files
+    cutoff = time.time() - config.KEEP_RENDERED_DAYS * 86400
+    for p in glob.glob(os.path.join(config.CLIPS_DIR, "*.mp4")):
+        if os.path.getmtime(p) < cutoff:
+            os.remove(p)
+            print(f"[sc] cleanup: removed old clip {os.path.basename(p)}", flush=True)
+    for p in glob.glob(os.path.join(config.WORK_DIR, "*")):
+        if os.path.isdir(p):
+            continue                  # work/live etc. are the watcher's dirs
+        if os.path.getmtime(p) < time.time() - 3600:
+            os.remove(p)
+
+
+def over_target(con):
+    """Day's target of rendered good clips already met."""
+    return render_today(con) >= config.DAILY_TARGET
+
+
+def rel_rank(row):
+    """Relative pick key, best first: (comedy, chat-spike strength, views).
+    Spike tokens are the confirmed laugh signal; views are the fallback."""
+    try:
+        spike = json.loads(row["spike"]).get("tokens", 0) if row["spike"] else 0
+    except (ValueError, TypeError):
+        spike = 0
+    return (row["comedy"] or 0.0, spike or 0, row["views"] or 0)
+
+
+def slots_needed(con, accounts, now=None):
+    """How many good clips to render now: keep the next SLOTS_PER_ACCOUNT
+    posting slots of every account filled (upcoming = rows rendered/queued
+    within the 24h cap window), never above the account's daily cap."""
+    now = now if now is not None else time.time()
+    need = 0
+    for ch in accounts:
+        cap = ch.get("cap_per_day", config.DAILY_CAP_PER_ACCOUNT)
+        upcoming = 0
+        posted_today = 0
+        for r in con.execute(
+                "SELECT status, created_at FROM posts WHERE channel_id=?",
+                (ch["id"],)):
+            if r["status"] not in ("pending_veto", "ready", "hosted",
+                                   "buffered", "sent"):
+                continue
+            try:
+                t = datetime.fromisoformat(r["created_at"]).timestamp()
+            except (TypeError, ValueError):
+                t = now
+            if t >= now - 86400:
+                posted_today += 1
+                if r["status"] != "sent":
+                    upcoming += 1      # still waiting to be sent by Buffer
+        # render to fill the free upcoming slots, never past the daily cap
+        need += max(0, min(config.SLOTS_PER_ACCOUNT, cap - posted_today)
+                    - upcoming)
+    return need
+
+
+def tick(process_limit=None):
+    con = state.connect()
+    accounts = assign.load_accounts()
+    if free_gb() < config.MIN_FREE_GB:
+        print(f"[sc] disk {free_gb():.0f}GB < {config.MIN_FREE_GB}GB; cleaning only",
+              flush=True)
+        cleanup(con)
+        return
+    counts = ingest_tick(con)
+    state.reset_stale_claims(con)
+    cands = con.execute(
+        "SELECT * FROM clips WHERE status IN ('candidate','scored')").fetchall()
+    ranked = ingest.rank_candidates(cands, set(ingest.read_watchlist()))
+    print(f"[sc] tick: {len(counts)} streamers listed, "
+          f"{sum(len(v) for v in counts.values())} clips in 24h, "
+          f"{len(cands)} candidates (scoring all, cap {config.SCORE_PER_TICK}/tick)",
+          flush=True)
+    if not ranked and not gta_vi_ever_seen(con) and not previews_recently_made(con, time.time()):
+        made = preview_fallback(con, accounts)
+        if made:
+            print(f"[sc] ESCALATE: no GTA VI clips yet; made {made} [PREVIEW] clips",
+                  flush=True)
+    # scoring phase: whisper + the anchored comedy prompt on every candidate
+    srcs = {}                     # clip_id -> downloaded source this tick
+    vals = []                     # comedy scores seen this tick
+    for clip_row in ranked:
+        if len(srcs) >= config.SCORE_PER_TICK:
+            break
+        if clip_row["status"] == "scored":
+            if clip_row["comedy"] is not None:
+                vals.append(clip_row["comedy"])
+            continue
+        if clip_row["listed_at"] and state.live_overlap(
+                con, clip_row["streamer"], clip_row["listed_at"]):
+            # never post the same moment twice: a live clip already covers it
+            con.execute("UPDATE clips SET status='skip',"
+                        " reason='overlaps live clip' WHERE id=?",
+                        (clip_row["id"],))
+            con.commit()
+            print(f"[sc] {clip_row['id']}: overlaps a live clip, skipping",
+                  flush=True)
+            continue
+        if not state.claim(con, clip_row["id"]):
+            print(f"[sc] {clip_row['id']}: already claimed, skipping", flush=True)
+            continue
+        comedy, src = score_one(con, clip_row)
+        if src:
+            srcs[clip_row["id"]] = src
+        if comedy is not None:
+            vals.append(comedy)
+    # overseer log: the tick's score distribution
+    if vals:
+        v = sorted(vals)
+        p90 = v[min(len(v) - 1, int(0.9 * (len(v) - 1)))]
+        print(f"[sc] comedy distribution: n={len(v)} min={v[0]:.1f} "
+              f"median={statistics.median(v):.1f} p90={p90:.1f} "
+              f"(floor {config.MIN_COMEDY:.0f})", flush=True)
+    # relative pick: render the top-ranked scored clips (comedy, spike, views)
+    # until each account's next 2 posting slots are filled
+    need = slots_needed(con, accounts)
+    if process_limit is not None:
+        need = min(need, process_limit)
+    picked = [r for r in (dict(x) for x in con.execute(
+        "SELECT * FROM clips WHERE status='scored'").fetchall())
+        if (r["comedy"] or 0) >= config.MIN_COMEDY]
+    picked.sort(key=rel_rank, reverse=True)
+    if over_target(con):
+        need = 0
+        print("[sc] daily target met", flush=True)
+    print(f"[sc] relative pick: {len(picked)} scored >= floor "
+          f"{config.MIN_COMEDY:.0f}, {need} posting slots to fill", flush=True)
+    done = 0
+    for clip_row in picked:
+        if done >= need:
+            break
+        if render_one(con, clip_row, accounts, src=srcs.get(clip_row["id"])):
+            done += 1
+    for p in srcs.values():       # sources do not survive the tick
+        if os.path.exists(p):
+            os.remove(p)
+    cleanup(con)
+    con.close()
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] in ("once", "--once"):
+        n = int(sys.argv[2]) if len(sys.argv) > 2 else config.RENDER_PER_TICK
+        tick(process_limit=n)
+        return
+    print("[sc] stream-clipper loop started", flush=True)
+    while True:
+        try:
+            tick()
+        except Exception as e:
+            print(f"[sc] tick failed: {e.__class__.__name__}: {str(e)[:300]}",
+                  flush=True)
+        time.sleep(1800)
+
+
+if __name__ == "__main__":
+    main()

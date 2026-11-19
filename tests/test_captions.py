@@ -1,5 +1,5 @@
 """Karaoke captions: grouping, per-word highlight timing, ASS output."""
-from clip_engine import captions
+from clip_engine.edit import captions
 
 WORDS = [
     {"word": "bro", "start": 0.0, "end": 0.3, "prob": 1.0},

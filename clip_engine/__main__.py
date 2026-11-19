@@ -1,1 +1,4 @@
-from .cli import main\nmain()\n
+from clip_engine.cli import main
+
+if __name__ == "__main__":
+    main()

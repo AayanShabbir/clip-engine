@@ -1,1 +1,21 @@
-import re\n\n# copied from gta-clipper clipper/clean.py (allowed: copy helpers, don't edit there)\nBAD = {"fuck", "fucking", "fucked", "shit", "bitch", "ass", "asshole",\n       "dick", "pussy", "cunt", "nigga", "nigger", "faggot", "retard"}\n\nSLURS = {"nigga", "nigger", "faggot", "retard", "kike", "spic", "chink", "tranny"}\n\n\ndef mask(text):\n    def _sub(m):\n        w = m.group(0)\n        if w.lower() in BAD:\n            return w[0] + "*" + "*" * (len(w) - 1)\n        return w\n    return re.sub(r"[A-Za-z']+", _sub, text)\n\n\ndef has_slur(text):\n    low = re.sub(r"[^a-z']", " ", text.lower())\n    return any(w in low.split() or w in low for w in SLURS if " " not in w)\n
+import re
+
+# copied from gta-clipper clipper/clean.py (allowed: copy helpers, don't edit there)
+BAD = {"fuck", "fucking", "fucked", "shit", "bitch", "ass", "asshole",
+       "dick", "pussy", "cunt", "nigga", "nigger", "faggot", "retard"}
+
+SLURS = {"nigga", "nigger", "faggot", "retard", "kike", "spic", "chink", "tranny"}
+
+
+def mask(text):
+    def _sub(m):
+        w = m.group(0)
+        if w.lower() in BAD:
+            return w[0] + "*" + "*" * (len(w) - 1)
+        return w
+    return re.sub(r"[A-Za-z']+", _sub, text)
+
+
+def has_slur(text):
+    low = re.sub(r"[^a-z']", " ", text.lower())
+    return any(w in low.split() or w in low for w in SLURS if " " not in w)

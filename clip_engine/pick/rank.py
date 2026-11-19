@@ -1,1 +1,105 @@
-import json, os, urllib.request\n\nfrom clip_engine.edit import clean, gta_config\n\nHOOK_SOURCE = "fallback"\n\n_STYLE_PROMPT = {\n    "comedy": " It is a short reaction line.",\n    "gameplay": " It is a 'did you know' or 'look at this' style line.",\n}\n_DANGLING = {"and", "it's", "the", "to", "of", "a"}\n\n\ndef _trim_dangling(line):\n    words = line.split()\n    while words and words[-1].strip(".,!?;:'\"").lower() in _DANGLING:\n        words.pop()\n    return " ".join(words)\n\n\ndef hook_for(words, segments=None, context=None, style="action"):\n    global HOOK_SOURCE\n    if config.LLM_BASE_URL:\n        try:\n            hook = clean.mask(_llm_hook(words, context, style))\n            HOOK_SOURCE = "llm"\n            return hook\n        except Exception as e:\n            print(f"[clipper] hook llm failed: {e.__class__.__name__}; "\n                  f"using fallback", flush=True)\n    hook = _heuristic(words, segments)\n    HOOK_SOURCE = "fallback"\n    return hook\n\n\ndef _llm_hook(words, context=None, style="action"):\n    text = " ".join(w["word"] for w in words)\n    ctx = context or os.environ.get("HOOK_CONTEXT", "")\n    prompt = ("Write a scroll-stopping hook for a vertical short, max 7 words, a "\n              "complete phrase, never end on a dangling word (and, it's, the, to, "\n              "of, a), no story claims or character names unless they are spoken "\n              "in the transcript, no profanity, no hashtags, no emojis, no quotes."\n              + _STYLE_PROMPT.get(style, "")\n              + f" Context: {ctx}. Transcript: {text}. Reply with the hook only.")\n    body = {"model": config.LLM_MODEL or "gpt-4o-mini",\n            "messages": [{"role": "user", "content": prompt}],\n            "max_tokens": 24, "temperature": 0.2}\n    key = config.LLM_API_KEY or os.environ.get("OPENCODE_GO_API_KEY")\n    req = urllib.request.Request(\n        config.LLM_BASE_URL.rstrip("/") + "/chat/completions",\n        data=json.dumps(body).encode(),\n        headers={"Content-Type": "application/json",\n                 "Authorization": "Bearer " + (key or ""),\n                 "User-Agent": "gta-clipper/1.0",\n                 # opencode Go refuses requests without a session id header\n                 "x-opencode-session": "gta-clipper"})\n    with urllib.request.urlopen(req, timeout=20) as r:\n        out = json.loads(r.read())\n    raw = (out["choices"][0]["message"]["content"] or "").strip()\n    lines = raw.splitlines()\n    line = (lines[0] if lines else "").strip().replace('"', "").strip()\n    line = _trim_dangling(" ".join(line.split()[:7]))\n    if len(line.split()) < 2:\n        raise ValueError("hook too short after dangling-word trim")\n    return line.upper()\n\n\ndef _split_lines(words):\n    lines, cur = [], []\n    for w in words:\n        if cur and w["start"] - cur[-1]["end"] > 1.5:\n            lines.append(cur)\n            cur = []\n        cur.append(w)\n    if cur:\n        lines.append(cur)\n    return lines\n\n\ndef _energy(line):\n    return sum(w["word"].strip(".,!?.\"").lower() in config.KEYWORDS for w in line) \\n        + sum(w["word"].count("!") for w in line)\n\n\n_TRAILING = '.,;:()"\''\n\ndef _pick(words, segments=None):\n    src = segments if segments is not None else _split_lines(words)\n    segs = [s for s in src if 2 <= len(s) <= 7]\n    kw_segs = [s for s in segs\n               if any(k in " ".join(w["word"] for w in s).lower() for k in config.KEYWORDS)]\n    pool = kw_segs or segs\n    if not pool:\n        return None\n    return " ".join(w["word"] for w in min(pool, key=len))\n\n\ndef _heuristic(words, segments=None):\n    h = _pick(words, segments)\n    if not h:\n        return "WAIT FOR IT..."\n    while h and h[-1] in _TRAILING:\n        h = h[:-1]\n    return clean.mask(h.upper())\n
+import json, os, urllib.request
+
+from clip_engine.edit import clean
+from clip_engine import gta_config as config
+
+HOOK_SOURCE = "fallback"
+
+_STYLE_PROMPT = {
+    "comedy": " It is a short reaction line.",
+    "gameplay": " It is a 'did you know' or 'look at this' style line.",
+}
+_DANGLING = {"and", "it's", "the", "to", "of", "a"}
+
+
+def _trim_dangling(line):
+    words = line.split()
+    while words and words[-1].strip(".,!?;:'\"").lower() in _DANGLING:
+        words.pop()
+    return " ".join(words)
+
+
+def hook_for(words, segments=None, context=None, style="action"):
+    global HOOK_SOURCE
+    if config.LLM_BASE_URL:
+        try:
+            hook = clean.mask(_llm_hook(words, context, style))
+            HOOK_SOURCE = "llm"
+            return hook
+        except Exception as e:
+            print(f"[clipper] hook llm failed: {e.__class__.__name__}; "
+                  f"using fallback", flush=True)
+    hook = _heuristic(words, segments)
+    HOOK_SOURCE = "fallback"
+    return hook
+
+
+def _llm_hook(words, context=None, style="action"):
+    text = " ".join(w["word"] for w in words)
+    ctx = context or os.environ.get("HOOK_CONTEXT", "")
+    prompt = ("Write a scroll-stopping hook for a vertical short, max 7 words, a "
+              "complete phrase, never end on a dangling word (and, it's, the, to, "
+              "of, a), no story claims or character names unless they are spoken "
+              "in the transcript, no profanity, no hashtags, no emojis, no quotes."
+              + _STYLE_PROMPT.get(style, "")
+              + f" Context: {ctx}. Transcript: {text}. Reply with the hook only.")
+    body = {"model": config.LLM_MODEL or "gpt-4o-mini",
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": 24, "temperature": 0.2}
+    key = config.LLM_API_KEY or os.environ.get("OPENCODE_GO_API_KEY")
+    req = urllib.request.Request(
+        config.LLM_BASE_URL.rstrip("/") + "/chat/completions",
+        data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json",
+                 "Authorization": "Bearer " + (key or ""),
+                 "User-Agent": "gta-clipper/1.0",
+                 # opencode Go refuses requests without a session id header
+                 "x-opencode-session": "gta-clipper"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        out = json.loads(r.read())
+    raw = (out["choices"][0]["message"]["content"] or "").strip()
+    lines = raw.splitlines()
+    line = (lines[0] if lines else "").strip().replace('"', "").strip()
+    line = _trim_dangling(" ".join(line.split()[:7]))
+    if len(line.split()) < 2:
+        raise ValueError("hook too short after dangling-word trim")
+    return line.upper()
+
+
+def _split_lines(words):
+    lines, cur = [], []
+    for w in words:
+        if cur and w["start"] - cur[-1]["end"] > 1.5:
+            lines.append(cur)
+            cur = []
+        cur.append(w)
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def _energy(line):
+    return sum(w["word"].strip(".,!?.\"").lower() in config.KEYWORDS for w in line) \
+        + sum(w["word"].count("!") for w in line)
+
+
+_TRAILING = '.,;:()"\''
+
+def _pick(words, segments=None):
+    src = segments if segments is not None else _split_lines(words)
+    segs = [s for s in src if 2 <= len(s) <= 7]
+    kw_segs = [s for s in segs
+               if any(k in " ".join(w["word"] for w in s).lower() for k in config.KEYWORDS)]
+    pool = kw_segs or segs
+    if not pool:
+        return None
+    return " ".join(w["word"] for w in min(pool, key=len))
+
+
+def _heuristic(words, segments=None):
+    h = _pick(words, segments)
+    if not h:
+        return "WAIT FOR IT..."
+    while h and h[-1] in _TRAILING:
+        h = h[:-1]
+    return clean.mask(h.upper())

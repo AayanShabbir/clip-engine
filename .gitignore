@@ -6,4 +6,4 @@ recordings/
 .venv/
 __pycache__/
 *.env
-secrets*
+.pytest_cache/

@@ -1,0 +1,64 @@
+[
+ {
+  "data": {
+   "user": {
+    "clips": {
+     "edges": [
+      {
+       "node": {
+        "id": "3534774090",
+        "slug": "SpikyAlertCookieDuDudu-o9wrV5cBrwlNKB_5",
+        "title": "kai plays gta 6 first",
+        "viewCount": 5264,
+        "durationSeconds": 60,
+        "createdAt": "2026-11-18T10:06:29Z",
+        "game": {
+         "name": "Grand Theft Auto VI"
+        }
+       }
+      },
+      {
+       "node": {
+        "id": "2039611318",
+        "slug": "TubularAwkwardFrogPanicBasket-16J-tuUOS6Kxw8bS",
+        "title": "wtf is gta bro",
+        "viewCount": 5186,
+        "durationSeconds": 30,
+        "createdAt": "2026-11-18T12:21:02Z",
+        "game": {
+         "name": "Grand Theft Auto VI"
+        }
+       }
+      },
+      {
+       "node": {
+        "id": "1559469047",
+        "slug": "AgreeableHyperCockroachCeilingCat-_dmoVo8X--AU1Sq7",
+        "title": "\"ahhhhfuhhh\"",
+        "viewCount": 3407,
+        "durationSeconds": 30,
+        "createdAt": "2026-11-18T13:31:58Z",
+        "game": {
+         "name": "Grand Theft Auto VI"
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  "extensions": {
+   "durationMilliseconds": 62,
+   "requestID": "01M7RVJ47YGNSCHKKTTW9PBX1V"
+  }
+ },
+ {
+  "data": {
+   "user": null
+  },
+  "extensions": {
+   "durationMilliseconds": 9,
+   "requestID": "01M7RVJ47YGNSCHKKTTW9PBX1V"
+  }
+ }
+]

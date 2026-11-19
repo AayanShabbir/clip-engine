@@ -9,7 +9,7 @@ Environment=LLM_BASE_URL=https://opencode.ai/zen/go/v1
 Environment=LLM_MODEL=glm-5.3-flash
 Environment=PYTHONPATH=/home/zapitking/code/clip-engine
 Environment=LD_LIBRARY_PATH=/home/zapitking/code/gta-clipper/.venv/lib/python3.12/site-packages/nvidia/cublas/lib:/home/zapitking/code/gta-clipper/.venv/lib/python3.12/site-packages/nvidia/cudnn/lib
-ExecStart=/home/zapitking/code/gta-clipper/.venv/bin/python -m clip_engine worker
+ExecStart=/home/zapitking/code/gta-clipper/.venv/bin/python -u -m clip_engine worker
 WorkingDirectory=/home/zapitking/code/clip-engine
 Restart=always
 RestartSec=60

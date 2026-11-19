@@ -1,5 +1,5 @@
 """Whisper-independent transcription logic: speech gate + trim window."""
-from clip_engine import transcribe
+from clip_engine.pick import transcribe
 
 
 def w(start, end, word="x", prob=1.0):

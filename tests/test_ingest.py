@@ -1,7 +1,8 @@
 """Ingest: parse flat listing, 24h + duration filter, dedupe in state.db."""
 import time
 
-from clip_engine import ingest, state
+from clip_engine.sources import twitch_clips as ingest
+from clip_engine import store as state
 
 NOW = 1_700_000_000.0
 LINES = [

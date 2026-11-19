@@ -1,1 +1,32 @@
-"""Veto-mode approval: ✅/❌ reactions on the approval channel.\n\nA clip is auto-approved (queued to Buffer) 45 minutes after posting UNLESS the\nowner reacts ❌ first. Pure logic is testable; Discord HTTP only in check().\n"""\nimport urllib.parse\n\nAPI = "https://discord.com/api/v10"\n\n\ndef veto_decision(icons, now, deadline, bot_id):\n    """icons: {'cross': [user dicts], 'check': [user dicts]}.\n    Returns 'drop' | 'queue' | 'wait'."""\n    humans = lambda users: [u for u in (users or [])\n                            if str(u.get("id")) != str(bot_id)]\n    if humans(icons.get("cross")):\n        return "drop"\n    if humans(icons.get("check")):\n        return "queue"          # owner fast-tracked with ✅\n    if now >= deadline:\n        return "queue"\n    return "wait"\n\n\ndef fetch_icons(msg_id, channel, token, bot_id, http_get):\n    """http_get(url, token) -> list of reaction user dicts (injectable for tests)."""\n    out = {}\n    for key, emoji in (("cross", "❌"), ("check", "✅")):\n        url = (f"{API}/channels/{channel}/messages/{msg_id}/reactions/"\n               f"{urllib.parse.quote(emoji)}?limit=50")\n        out[key] = http_get(url, token)\n    return out\n
+"""Veto-mode approval: ✅/❌ reactions on the approval channel.
+
+A clip is auto-approved (queued to Buffer) 45 minutes after posting UNLESS the
+owner reacts ❌ first. Pure logic is testable; Discord HTTP only in check().
+"""
+import urllib.parse
+
+API = "https://discord.com/api/v10"
+
+
+def veto_decision(icons, now, deadline, bot_id):
+    """icons: {'cross': [user dicts], 'check': [user dicts]}.
+    Returns 'drop' | 'queue' | 'wait'."""
+    humans = lambda users: [u for u in (users or [])
+                            if str(u.get("id")) != str(bot_id)]
+    if humans(icons.get("cross")):
+        return "drop"
+    if humans(icons.get("check")):
+        return "queue"          # owner fast-tracked with ✅
+    if now >= deadline:
+        return "queue"
+    return "wait"
+
+
+def fetch_icons(msg_id, channel, token, bot_id, http_get):
+    """http_get(url, token) -> list of reaction user dicts (injectable for tests)."""
+    out = {}
+    for key, emoji in (("cross", "❌"), ("check", "✅")):
+        url = (f"{API}/channels/{channel}/messages/{msg_id}/reactions/"
+               f"{urllib.parse.quote(emoji)}?limit=50")
+        out[key] = http_get(url, token)
+    return out

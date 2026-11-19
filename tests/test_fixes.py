@@ -2,7 +2,10 @@
 filter, per-clip facecam re-validation, atomic render rename."""
 import os
 
-from clip_engine import edit, facecam, state, transcribe
+from clip_engine.edit import render as edit
+from clip_engine.edit import layout as facecam
+from clip_engine import store as state
+from clip_engine.pick import transcribe
 
 
 def _fake_model_returning(word_dicts):
@@ -152,7 +155,8 @@ def test_render_removes_tmp_on_failure(tmp_path, monkeypatch):
 def test_write_row_review_status_never_queues():
     """Posts rows with status='review' carry no veto deadline: veto_poll only
     touches pending_veto, so over-cap clips stay approval-only."""
-    from clip_engine import assign, state
+    from clip_engine.publish import scheduler as assign
+    from clip_engine import store as state
     con = state.connect(":memory:")
     row = {"clip_id": "1", "path": "p.mp4", "streamer": "s", "views": 5,
            "comedy": 6.0, "hook": "h", "text": "t", "layout": "full",

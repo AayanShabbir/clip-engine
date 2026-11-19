@@ -1,4 +1,4 @@
-"""sc.queue tests: fake Discord reactions + fake Cloudinary/Buffer/Discord."""
+"""clip_engine.publish.queue tests: fake Discord reactions + fake Cloudinary/Buffer/Discord."""
 import sys
 from datetime import datetime, timedelta, timezone
 
@@ -7,8 +7,9 @@ sys.path.insert(0, "/home/zapitking/code/stream-clipper")
 
 import pytest
 
-from clip_engine import queue as scq, state
-from clip_engine.publish import buffer_post
+from clip_engine.publish import queue as scq
+from clip_engine import store as state
+from clip_engine.publish import buffer as buffer_post
 
 PAST = (datetime.now(timezone.utc) - timedelta(minutes=50)).isoformat()
 FUTURE = (datetime.now(timezone.utc) + timedelta(minutes=30)).isoformat()

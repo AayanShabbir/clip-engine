@@ -1,11 +1,16 @@
-name: CI
-on: [push, pull_request]
+name: ci
+on:
+  push:
+  pull_request:
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: {python-version: '3.12'}
-      - run: pip install -r deploy/requirements-ci.txt pytest
-      - run: PYTHONPATH= python -m pytest -q -m 'not gpu and not network'
+        with:
+          python-version: "3.12"
+      - name: install test deps (no GPU / no whisper models)
+        run: pip install pytest numpy pillow
+      - name: pytest (skip gpu/network)
+        run: python -m pytest -q -m "not gpu and not network"

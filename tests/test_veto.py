@@ -1,5 +1,5 @@
 """Veto timer: ❌ within 45 min drops, ✅ fast-tracks, deadline passes = queue."""
-from clip_engine import veto
+from clip_engine.publish import veto
 
 BOT = "999"
 NOW = 1000.0

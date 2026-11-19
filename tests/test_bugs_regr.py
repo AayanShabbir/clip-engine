@@ -2,7 +2,8 @@
 render filter graph survives small/odd facecam boxes and portrait sources."""
 from unittest.mock import MagicMock
 
-from clip_engine import edit, transcribe
+from clip_engine.edit import render as edit
+from clip_engine.pick import transcribe
 
 
 def test_alignment_indexerror_returns_no_words(monkeypatch):
