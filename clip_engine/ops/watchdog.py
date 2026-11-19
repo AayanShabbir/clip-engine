@@ -152,6 +152,13 @@ def _post_discord(content):
 
 def main():
     run_check()
+    try:
+        from clip_engine.ops import retention
+        n = retention.sweep()
+        print(f"[sc-watchdog] retention: removed {len(n)} files", flush=True)
+    except Exception as e:
+        print(f"[sc-watchdog] retention failed: {e.__class__.__name__}: {e}",
+              flush=True)
 
 
 if __name__ == "__main__":

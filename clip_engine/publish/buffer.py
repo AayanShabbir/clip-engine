@@ -2,14 +2,21 @@
 - POST https://api.buffer.com, Authorization: Bearer, JSON {query}
 - assets: [{video: {url, metadata: {thumbnailOffset}}}]; url must be public HTTPS
 - always select PostActionSuccess and MutationError
+
+Call budget (ops.budgets): 600/24h, 150/15min. Channel list cached 6h;
+scheduled/sent posts mirrored at most every 30 min; non-essential calls are
+skipped when x-ratelimit-remaining < 60; 429 sleeps until retry-after.
 """
 import json
 import os
+import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from clip_engine.publish import uploader_config as config
+from clip_engine.ops import budgets
 
 # shared scheduling policy (sc/queue.py and uploader main.py both use it)
 POST_TZ = "America/New_York"
@@ -18,10 +25,13 @@ LEAD_MIN = 10                  # dueAt >= now + 10 min
 SPACING_MIN = 90               # >= 90 min after the channel's last post
 DAILY_CAP = int(os.environ.get("DAILY_CAP_PER_ACCOUNT", "10"))
 
+_urlopen = urllib.request.urlopen
+_sleep = time.sleep
+
 MUTATION = """mutation CreatePost {
   createPost(input: {text: %(text)s channelId: %(channelId)s
     schedulingType: automatic mode: %(mode)s%(dueAt)s
-    assets: [{video: {url: %(url)s metadata: {thumbnailOffset: 2000}}}]}
+    assets: [{video: {url: %(url)s metadata: {thumbnailOffset: 2000}}}] }
   ) { ... on PostActionSuccess { post { id text dueAt } }
       ... on MutationError { message } } }"""
 
@@ -58,8 +68,31 @@ def send(payload):
     req = urllib.request.Request(config.API, data=json.dumps(payload).encode(), headers={
         "Content-Type": "application/json",
         "Authorization": "Bearer " + os.environ["BUFFER_API_KEY"]})
-    with urllib.request.urlopen(req, timeout=120) as r:
-        return json.load(r)
+    last_err = None
+    for attempt in range(2):
+        try:
+            with _urlopen(req, timeout=120) as r:
+                budgets.note_headers(getattr(r, "headers", None))
+                try:
+                    budgets.increment()
+                except Exception:
+                    pass
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            budgets.note_headers(getattr(e, "headers", None))
+            try:
+                budgets.increment()
+            except Exception:
+                pass
+            if e.code == 429 and attempt == 0:
+                wait = budgets.RATE.get("retry_after") or 1
+                _sleep(max(0, int(wait)))
+                last_err = e
+                continue
+            raise
+    if last_err:
+        raise last_err
+    raise RuntimeError("buffer send failed")
 
 
 def create_post(text, channel_id, video_url, due_at=None, dryrun=False):
@@ -75,11 +108,33 @@ def create_post(text, channel_id, video_url, due_at=None, dryrun=False):
 
 
 def channels(organization_id):
-    """Read-only channels query (not gated by DRYRUN)."""
+    """Read-only channels query (not gated by DRYRUN). Uncached primitive."""
     q = ('query { channels(input: {organizationId: "%s"}) { id service displayName } }'
          % organization_id)
     data = send({"query": q})
     return data.get("data", {}).get("channels")
+
+
+def cached_channels(organization_id, con=None, now=None, force=False):
+    """TikTok channel list, cached 6h. Skipped when remaining < 60 (stale ok)."""
+    con = con or budgets.connection()
+    now = time.time() if now is None else now
+    hit = budgets.cache_get_json(con, "buffer.channels", budgets.CHANNELS_TTL_S, now=now)
+    if hit is not None and not force:
+        return hit
+    stale = None
+    row = budgets.kv_get(con, "buffer.channels")
+    if row and row["value"]:
+        try:
+            stale = json.loads(row["value"])
+        except (TypeError, ValueError):
+            stale = None
+    if not force and stale is not None and budgets.remaining_low():
+        return stale
+    data = channels(organization_id)
+    if data is not None:
+        budgets.cache_set_json(con, "buffer.channels", data, now=now)
+    return data if data is not None else stale
 
 
 def edit_post(post_id, due_at):
@@ -100,6 +155,34 @@ def scheduled_posts(organization_id, channel_ids, first=50):
     data = send({"query": q})
     edges = data.get("data", {}).get("posts", {}).get("edges") or []
     return [e["node"] for e in edges]
+
+
+def cached_scheduled_posts(organization_id, channel_ids, first=50,
+                           con=None, now=None, force=False):
+    """Mirror sent/scheduled posts at most every 30 min.
+
+    Skipped (stale cache) when remaining < 60. Empty cache still fetches once
+    so dueAt has something to work with.
+    """
+    con = con or budgets.connection()
+    now = time.time() if now is None else now
+    key = "buffer.scheduled_posts"
+    hit = budgets.cache_get_json(con, key, budgets.MIRROR_INTERVAL_S, now=now)
+    if hit is not None and not force:
+        return hit
+    stale = None
+    row = budgets.kv_get(con, key)
+    if row and row["value"]:
+        try:
+            stale = json.loads(row["value"])
+        except (TypeError, ValueError):
+            stale = None
+    if not force and stale is not None and budgets.remaining_low():
+        return stale
+    data = scheduled_posts(organization_id, channel_ids, first=first)
+    if data is not None:
+        budgets.cache_set_json(con, key, data, now=now)
+    return data if data is not None else (stale or [])
 
 
 def next_slot(now, taken, cap=None, lead=None, spacing=None, tz=None):
@@ -141,7 +224,7 @@ def due_for_channel(channel_id, cap=None, now=None, extra_taken=()):
     if now is None:
         now = datetime.now(timezone.utc).timestamp()
     taken = list(extra_taken)
-    for p in scheduled_posts(config.BUFFER_ORG_ID, [channel_id]):
+    for p in cached_scheduled_posts(config.BUFFER_ORG_ID, [channel_id], now=now) or []:
         due = p.get("dueAt")
         if due:
             taken.append(datetime.fromisoformat(due.replace("Z", "+00:00")))

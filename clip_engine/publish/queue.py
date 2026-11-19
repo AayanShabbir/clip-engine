@@ -60,8 +60,8 @@ def next_slot(now, taken, cap=None, lead=None, spacing=None, tz=None):
                                  spacing=spacing, tz=tz)
 
 
-def sync_accounts(channels_fn=None):
-    """Buffer TikTok channels each tick, merged with accounts.json (names +
+def sync_accounts(channels_fn=None, con=None, now=None):
+    """Buffer TikTok channels (cached 6h), merged with accounts.json (names +
     caps): a new account added in Buffer needs no code change."""
     try:
         known = {a["id"]: a for a in assign.load_accounts()}
@@ -69,8 +69,11 @@ def sync_accounts(channels_fn=None):
         print(f"[scq] accounts.json unreadable: {e.__class__.__name__}", flush=True)
         known = {}
     try:
-        chans = (channels_fn or
-                 (lambda: buffer_post.channels(config.BUFFER_ORG_ID)))()
+        if channels_fn is not None:
+            chans = channels_fn()
+        else:
+            chans = buffer_post.cached_channels(
+                config.BUFFER_ORG_ID, con=con, now=now)
     except Exception as e:
         print(f"[scq] Buffer channels query failed: {e.__class__.__name__}",
               flush=True)
@@ -269,12 +272,13 @@ def queue_tick(con=None, upload=None, create_post=None, icons_fn=None,
                 msg_id, os.environ["DISCORD_APPROVAL_CHANNEL"],
                 os.environ["DISCORD_BOT_TOKEN"], bot_id,
                 discord_poll.http_get_reactions)
-    accounts = sync_accounts(channels_fn)
+    accounts = sync_accounts(channels_fn, con=con, now=now)
     taken = {}
     if scheduled_fn is None:
         ch_ids = [a["id"] for a in accounts]
         def _default_scheduled():
-            return buffer_post.scheduled_posts(config.BUFFER_ORG_ID, ch_ids)
+            return buffer_post.cached_scheduled_posts(
+                config.BUFFER_ORG_ID, ch_ids, con=con, now=now)
         scheduled_fn = _default_scheduled
     sched = []
     try:
@@ -316,6 +320,11 @@ def queue_tick(con=None, upload=None, create_post=None, icons_fn=None,
     except Exception as e:
         print(f"[scq] review promotion failed: {e.__class__.__name__}: "
               f"{str(e)[:200]}", flush=True)
+    try:
+        from clip_engine.ops import budgets as ops_budgets
+        ops_budgets.log_tick(con, now=now)
+    except Exception as e:
+        print(f"[scq] budget log failed: {e.__class__.__name__}", flush=True)
     return handled
 
 

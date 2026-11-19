@@ -62,6 +62,19 @@ CREATE TABLE IF NOT EXISTS posts (
             con.execute(stmt)
         except sqlite3.OperationalError:
             pass
+    con.executescript("""
+CREATE TABLE IF NOT EXISTS budgets (
+  name TEXT NOT NULL,
+  day TEXT NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (name, day)
+);
+CREATE TABLE IF NOT EXISTS kv (
+  key TEXT PRIMARY KEY,
+  value TEXT,
+  updated_at REAL
+);
+""")
     return con
 
 
