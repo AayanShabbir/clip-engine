@@ -21,3 +21,7 @@ def test_every_unit_sets_clip_engine_home():
 def test_update_sh_does_not_restart_uploader():
     text = (DEPLOY / "update.sh").read_text()
     assert "clip-uploader" not in text
+
+
+def test_legacy_uploader_unit_removed():
+    assert not (DEPLOY / "clip-uploader.service").exists()

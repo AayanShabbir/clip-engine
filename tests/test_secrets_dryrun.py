@@ -101,7 +101,7 @@ def test_publish_dryrun_never_calls_buffer_send(tmp_path, monkeypatch, capsys):
     )
     assert handled == ["clip1"]
     row = dict(con.execute("SELECT * FROM posts WHERE clip_id='clip1'").fetchone())
-    assert row["status"] == "buffered" and row["buffer_post_id"] == "dryrun"
+    assert row["status"] == "dryrun"
     out = capsys.readouterr().out
     assert "PUBLISH_DRYRUN would createPost" in out
     assert "dueAt=" in out

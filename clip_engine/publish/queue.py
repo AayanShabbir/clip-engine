@@ -18,8 +18,6 @@ import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-sys.path.insert(0, "/home/zapitking/code")   # uploader package lives there
-
 from clip_engine.publish import scheduler as assign
 from clip_engine import config
 from clip_engine import store as state
@@ -30,7 +28,7 @@ from clip_engine.publish import uploader_config as up_config
 from clip_engine.publish import discord_poll
 from clip_engine.publish import veto_poll as up_veto
 
-UPLOADER_DB = "/home/zapitking/code/uploader/posts.db"
+UPLOADER_DB = None  # legacy uploader db is not a runtime dependency
 
 
 def now_ts():
@@ -42,19 +40,8 @@ def publish_dryrun():
 
 
 def _uploader_state(msg_id):
-    """None (untouched) | 'inflight' (uploader is on it) | ('buffered', url, pid)."""
-    con = sqlite3.connect(f"file:{UPLOADER_DB}?mode=ro", uri=True)
-    con.row_factory = sqlite3.Row
-    r = con.execute(
-        "SELECT status, cloudinary_url, buffer_post_id FROM posts"
-        " WHERE discord_message_id=? AND status IN ('queued','hosted','buffered')",
-        (msg_id,)).fetchone()
-    con.close()
-    if not r:
-        return None
-    if r["status"] == "buffered":
-        return ("buffered", r["cloudinary_url"], r["buffer_post_id"])
-    return "inflight"
+    """Legacy uploader mirror. Always None: that database is not required."""
+    return None
 
 
 def next_slot(now, taken, cap=None, lead=None, spacing=None, tz=None):
@@ -160,22 +147,24 @@ def veto_after_post(con, icons_fn, bot_id, now, sched_status,
 
 
 def _host_and_post(con, row, upload, create_post, due, edit_msg=None):
-    path = row["path"]
-    if not path or not os.path.exists(path):
-        raise FileNotFoundError(f"clip file missing: {path}")
-    url = upload(path, os.path.splitext(os.path.basename(path))[0])
-    # 'hosted' checkpoint first: a crash after create_post cannot lose the URL
-    con.execute("UPDATE posts SET status='hosted', cloudinary_url=? WHERE id=?",
-                (url, row["id"]))
-    con.commit()
+    url = row["cloudinary_url"] if row["status"] == "hosted" and row["cloudinary_url"] else None
+    if not url:
+        path = row["path"]
+        if not path or not os.path.exists(path):
+            raise FileNotFoundError(f"clip file missing: {path}")
+        url = upload(path, os.path.splitext(os.path.basename(path))[0])
+        # 'hosted' checkpoint first: a crash after create_post cannot lose the URL
+        con.execute("UPDATE posts SET status='hosted', cloudinary_url=? WHERE id=?",
+                    (url, row["id"]))
+        con.commit()
     pid = create_post(row["text"], row["channel_id"], url, due_at=_due_str(due))
     if not pid:
         print(f"[scq] PUBLISH_DRYRUN would createPost clip={row['clip_id']} "
               f"streamer={row['streamer']} hook={row['hook']!r} "
               f"dueAt={_due_str(due)} channel={row['channel_id']} "
               f"text={row['text']!r} url={url}", flush=True)
-        con.execute("UPDATE posts SET status='buffered', buffer_post_id=?, "
-                    "cloudinary_url=? WHERE id=?", ("dryrun", url, row["id"]))
+        con.execute("UPDATE posts SET status='dryrun', buffer_post_id=NULL, "
+                    "cloudinary_url=? WHERE id=?", (url, row["id"]))
         con.commit()
         return
     con.execute("UPDATE posts SET status='buffered', buffer_post_id=?,"
@@ -245,6 +234,15 @@ def _process_row(con, row, taken, accounts, upload, create_post, icons_fn,
         con.commit()
         print(f"[scq] {row['clip_id']} already buffered in uploader; mirrored",
               flush=True)
+        return True
+    if row["status"] == "hosted":
+        cap = next((a["cap_per_day"] for a in accounts
+                    if a["id"] == row["channel_id"]), config.DAILY_CAP_PER_ACCOUNT)
+        slot = next_slot(now, taken.get(row["channel_id"], []), cap)
+        if slot is None:
+            return False
+        _host_and_post(con, row, upload, create_post, slot, edit_msg)
+        taken.setdefault(row["channel_id"], []).append(slot)
         return True
     if row["status"] == "pending_veto":
         if not row["discord_message_id"]:
@@ -327,18 +325,22 @@ def queue_tick(con=None, upload=None, create_post=None, icons_fn=None,
     con.commit()
     handled = []
     for row in con.execute("SELECT * FROM posts WHERE status IN"
-                           " ('pending_veto','ready') ORDER BY id").fetchall():
+                           " ('pending_veto','ready','hosted') ORDER BY id").fetchall():
         try:
             if _process_row(con, row, taken, accounts, upload, create_post,
                             icons_fn, bot_id, now, edit_msg):
                 handled.append(row["clip_id"])
         except Exception as e:
-            # error class only in the db: keeps secrets out of state.db
+            transient = e.__class__.__name__ in (
+                "HTTPError", "URLError", "TimeoutError", "BudgetExceeded")
+            print(f"[scq] {row['clip_id']} {'retry' if transient else 'failed'}: "
+                  f"{e.__class__.__name__}: {up_config.sanitize(str(e))[:150]}",
+                  flush=True)
+            if transient:
+                continue
             con.execute("UPDATE posts SET status='failed', error=? WHERE id=?",
                         (e.__class__.__name__, row["id"]))
             con.commit()
-            print(f"[scq] {row['clip_id']} failed: {e.__class__.__name__}: "
-                  f"{up_config.sanitize(str(e))[:150]}", flush=True)
     try:
         veto_after_post(con, icons_fn, bot_id, now, sched_status)
     except Exception as e:
