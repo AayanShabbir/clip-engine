@@ -132,8 +132,10 @@ def _style(name, font, size, alignment, marginv, outline=OUTLINE):
             f"-1,0,0,0,100,100,0,0,1,{outline},2,{alignment},60,60,{marginv},1")
 
 
-def build_ass(events, path, y=None, credit=None, fontdir="/home/zapitking/code/gta-clipper/assets/fonts"):
+def build_ass(events, path, y=None, credit=None, fontdir=None):
     """Write the ASS file. y = vertical centre for caption lines (alignment 5)."""
+    if not fontdir:
+        fontdir = os.path.join(config.ROOT, "assets", "fonts")
     lines = ["[Script Info]", "ScriptType: v4.00+", f"PlayResX: {W}", f"PlayResY: {H}",
              "", "[V4+ Styles]",
              "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, "
@@ -168,6 +170,7 @@ def highlight_changes(groups, offset=0.0):
 
 
 def _wrap_hook(text, font, max_w, max_chars=None):
+    """Wrap the FULL phrase. Never drop leftover words."""
     max_chars = max_chars or config.HOOK_MAX_LINE_CHARS
     lines, cur = [], ""
     for w in text.split():
@@ -181,7 +184,7 @@ def _wrap_hook(text, font, max_w, max_chars=None):
             cur = w
     if cur:
         lines.append(cur)
-    return lines[:2]
+    return lines
 
 
 def hook_png(text, out, full=False):
@@ -206,7 +209,9 @@ def hook_png(text, out, full=False):
         font.set_variation_by_name("Black")
     except (AttributeError, OSError):
         pass
+    from clip_engine.safety.qa import hook_words_missing
     lines = []
+    fitted = False
     while size >= 36:
         font = ImageFont.truetype(path, size)
         try:
@@ -214,9 +219,14 @@ def hook_png(text, out, full=False):
         except (AttributeError, OSError):
             pass
         lines = _wrap_hook(text, font, inner_w)
-        if len(lines) <= 2 and all(font.getlength(l) <= inner_w for l in lines):
+        if (len(lines) <= 3
+                and all(font.getlength(l) <= inner_w for l in lines)
+                and not hook_words_missing(text, lines)):
+            fitted = True
             break
         size -= 6
+    if not fitted or not lines or hook_words_missing(text, lines):
+        return None
     tw = max(int(font.getlength(l)) for l in lines)
     lh = int(font.size) + config.HOOK_LINE_GAP
     box_h = int(lh * len(lines) - config.HOOK_LINE_GAP

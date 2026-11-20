@@ -98,7 +98,9 @@ def render(src, out, start, end, words, layout, box, streamer, hook=None,
         os.makedirs(config.WORK_DIR, exist_ok=True)
         png = os.path.join(config.WORK_DIR,
                            os.path.basename(out) + ".hook.png")
-        captions.hook_png(hook, png, full=not (layout == "split" and box))
+        geom = captions.hook_png(hook, png, full=not (layout == "split" and box))
+        if geom is None:
+            raise ValueError("hook does not fit")
         inputs += ["-i", png]
         png_i, n = n, n + 1
     track = music.pick() if music.has_audio(src) else None

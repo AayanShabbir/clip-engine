@@ -14,7 +14,7 @@ SHORT_NAMES = {"stableronaldo": "ron", "jerma985": "jerma", "kaicenat": "kai",
                "caseoh_": "caseoh", "theburntpeanut": "peanut",
                "hutchmf": "hutch", "brucedropemoff": "bruce"}
 _DANGLING = {"and", "it's", "the", "to", "of", "a", "is", "in", "on", "at",
-             "with", "for", "but", "my", "your"}
+             "with", "for", "but", "my", "your", "mid", "while", "during"}
 _HASHTAGS = "#gta6 #gta6clips #twitch #fyp"
 _GENERIC_HOOK = re.compile(r"^(?:\w+\s+)?(?:DID SOMETHING|IS THE NEW|X IS THE NEW Y)\b", re.I)
 

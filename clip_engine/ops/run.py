@@ -263,6 +263,15 @@ def render_one(con, clip_row, accounts, src=None):
                         (cid,)); con.commit()
             print(f"[sc] {cid} dropped: no unique hook", flush=True)
             return False
+        from clip_engine.edit import captions as capmod
+        os.makedirs(config.WORK_DIR, exist_ok=True)
+        probe_png = os.path.join(config.WORK_DIR, f"{cid}.hookfit.png")
+        if capmod.hook_png(hook, probe_png) is None:
+            con.execute("UPDATE clips SET status='dropped', "
+                        "reason='hook does not fit' WHERE id=?",
+                        (cid,)); con.commit()
+            print(f"[sc] {cid} dropped: hook does not fit", flush=True)
+            return False
         out = os.path.join(config.CLIPS_DIR, f"{streamer}_{cid}.mp4")
         os.makedirs(config.CLIPS_DIR, exist_ok=True)
         edit.render(src, out, start, end, words, "split", box, streamer,
