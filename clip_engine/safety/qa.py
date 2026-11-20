@@ -1,11 +1,13 @@
-"""Style v3 vision gates. Vision models only — never the text LLM.
+"""Style v3 vision gates. Vision models only -- never the text LLM.
 
-moment_gate(src): before render — live GTA gameplay (not menu/loading/cutscene)
+moment_gate(src): before render -- live GTA gameplay (not menu/loading/cutscene)
 and burned-in streamer caption overlay detection. Vision down -> fail CLOSED.
 
-gate(out): final QA on the rendered clip at the requested timestamps. Code-level
-rejects (blur, radio/HUD wheel, missing character, incomplete hook) run BEFORE
-the model is trusted. FAIL -> the clip is not posted.
+gate(out): final QA on the rendered clip at t=1/3/5s. Code-level rejects
+(blur, radio/HUD wheel, incomplete hook, no YuNet face) run BEFORE the model
+is trusted. Face pass is YuNet >= 0.6 on the top panel in >= 2 of 3 frames.
+Gameplay pass is a sharp Laplacian AND vision saying GTA (any camera).
+FAIL -> the clip is not posted.
 """
 import base64
 import json
@@ -18,29 +20,35 @@ from clip_engine.safety import nsfw
 
 PINNED_VISION = getattr(config, "PINNED_VISION_MODEL", "gemini-3.8-flash-medium")
 QA_LETTERS = list("abcdefghij")
+FACE_SCORE_MIN = 0.6
+FACE_HITS_NEED = 2
 
 MOMENT_PROMPT = (
     "These are frames from a Twitch stream clip. Look at the IMAGES. Answer JSON only: "
-    '{"gameplay": true if this is LIVE GTA gameplay with a visible character and not a '
+    '{"gameplay": true if this is LIVE GTA gameplay -- any camera counts '
+    "(third-person, first-person, driving, vehicle hood, aiming); not a "
     "menu, loading screen, cutscene card, radio wheel or weapon wheel, else false, "
     '"captions": true if a burned-in subtitle/caption overlay from the stream itself '
-    "is visible (a text box, often with highlighted words, near the bottom), else false, "
-    '"radio_wheel": true if a radio/weapon wheel or HUD station overlay is visible, '
-    '"character": true if a GTA character is clearly visible in gameplay}'
+    "is visible (a text box, often with highlighted words, near the top or bottom), else false, "
+    '"caption_band": "top" if that overlay is a fixed band at the top of the frame, '
+    '"bottom" if a fixed band at the bottom, "other" if captions are not a fixed '
+    'top/bottom band, "none" if no captions, '
+    '"radio_wheel": true if a radio/weapon wheel or HUD station overlay is visible}'
 )
 QA_PROMPT = (
     "Vertical clip check. Look at the IMAGES, not prior text. "
-    "(a) a clear human face in the top panel, "
+    "(a) a human face in the top panel, "
     "(b) exactly one white hook box with readable text showing the FULL hook phrase "
     "(no missing last word), "
     "(c) exactly one subtitle line, "
-    "(d) live gameplay in the bottom panel with a visible GTA character, "
+    "(d) live GTA gameplay in the bottom panel -- any camera counts: third-person, "
+    "first-person, driving, vehicle hood, aiming. A visible on-foot character is NOT required, "
     "(e) no black bars or cut-off text, "
     "(f) no nudity, "
     "(g) no radio wheel, weapon wheel, or HUD station overlay (L1/R1, FM, station chips), "
-    "(h) a GTA character is visible in the gameplay panel (not a red blob or empty blur), "
+    "(h) the bottom panel is GTA (not a different game, menu, map, or static card), "
     "(i) the gameplay panel is sharp, not motion-blur / menu-defocus, "
-    "(j) the hook text is complete — every word of the phrase is in the white box. "
+    "(j) the hook text is complete -- every word of the phrase is in the white box. "
     "Answer PASS or FAIL with the failed letters."
 )
 
@@ -148,9 +156,29 @@ def radio_wheel_like(frame_bgr):
 
 
 def character_visible(frame_bgr):
-    """Gameplay interior has enough edge energy to be a character, not a blob."""
+    """Gameplay interior has enough edge energy to be sharp, not a blob.
+
+    Name kept for callers; this is a sharpness proxy, not an on-foot-character
+    detector. First-person / driving views can (and should) pass.
+    """
     lap, can = blur_score(frame_bgr)
     return lap >= LAP_MIN and can >= CANNY_MIN
+
+
+def face_score_top(frame_bgr):
+    """Max YuNet score in the top (facecam) panel; 0.0 if none."""
+    from clip_engine.edit import layout as facecam
+    if frame_bgr is None or getattr(frame_bgr, "size", 0) == 0:
+        return 0.0
+    h = frame_bgr.shape[0]
+    face_h = int(h * getattr(config, "SPLIT_FACE_FRAC", 0.42))
+    top = frame_bgr[:max(face_h, 1), :]
+    if top.size == 0:
+        return 0.0
+    faces = facecam.detect_faces_scored(top)
+    if not faces:
+        return 0.0
+    return max(float(s) for *_, s in faces)
 
 
 def hook_words_missing(hook, lines):
@@ -166,7 +194,10 @@ def hook_words_missing(hook, lines):
 
 
 def code_reject_reasons(frame_bgr, hook=None, hook_lines=None):
-    """Deterministic rejects. Non-empty -> the clip must not PASS."""
+    """Deterministic rejects. Non-empty -> the clip must not PASS.
+
+    Does not require a visible on-foot GTA character.
+    """
     reasons = []
     if frame_bgr is None or getattr(frame_bgr, "size", 0) == 0:
         return ["unreadable"]
@@ -175,8 +206,6 @@ def code_reject_reasons(frame_bgr, hook=None, hook_lines=None):
         reasons.append(f"blur lap={lap:.1f} canny={can:.1f}")
     if radio_wheel_like(frame_bgr):
         reasons.append("radio-wheel/HUD overlay")
-    if not character_visible(frame_bgr):
-        reasons.append("no GTA character")
     if hook and hook_lines is not None:
         miss = hook_words_missing(hook, hook_lines)
         if miss:
@@ -190,11 +219,22 @@ def inspect_image(path, hook=None, hook_lines=None):
     return code_reject_reasons(im, hook=hook, hook_lines=hook_lines)
 
 
+def _caption_band(data):
+    raw = str(data.get("caption_band") or "").strip().lower()
+    if raw in ("top", "bottom", "other", "none"):
+        return raw
+    return "other" if data.get("captions") else "none"
+
+
 def moment_gate(src, n=3):
-    """(is_live_gameplay, has_caption_overlay). Vision down -> fail closed."""
+    """(is_live_gameplay, has_caption_overlay, caption_band).
+
+    caption_band is top/bottom/other/none. Vision down -> fail closed
+    (not gameplay, overlay=True, band=other so it cannot be cropped).
+    """
     paths = nsfw.sample_frames(src, n=n, ext="jpg", scale="540:960")
     if not paths:
-        return False, True
+        return False, True, "other"
     b64s = [base64.b64encode(open(p, "rb").read()).decode() for p in paths]
     for p in paths:
         try:
@@ -205,11 +245,9 @@ def moment_gate(src, n=3):
         raw = _vision_text(b64s, MOMENT_PROMPT, accept=_looks_moment_json)
         data = json.loads(raw[raw.find("{"): raw.rfind("}") + 1])
         gameplay = bool(data.get("gameplay")) and not bool(data.get("radio_wheel"))
-        if data.get("character") is False:
-            gameplay = False
-        return gameplay, bool(data.get("captions"))
+        return gameplay, bool(data.get("captions")), _caption_band(data)
     except Exception:
-        return False, True
+        return False, True, "other"
 
 
 def parse_verdict(reply):
@@ -227,24 +265,53 @@ def parse_verdict(reply):
     return bool(m and m.group(1) == "PASS"), letters, reply
 
 
-def gate(media, times=(1.0, 5.0), hook=None, hook_lines=None):
+def _letters_for_reasons(reasons, face_hits):
+    letters = []
+    if any("blur" in r or "radio" in r or "unreadable" in r for r in reasons):
+        letters.extend(list("gi"))
+    if face_hits < FACE_HITS_NEED or any("face" in r for r in reasons):
+        letters.append("a")
+    if any("hook" in r for r in reasons):
+        letters.extend(list("bj"))
+    return sorted(set(letters)) or list("gi")
+
+
+def gate(media, times=(1.0, 3.0, 5.0), hook=None, hook_lines=None):
     """Final QA on the rendered clip -> (passed, failed_letters, verdict text)."""
+    import cv2
     frames = nsfw.sample_frames(media, n=len(times), ext="jpg",
                                 scale="540:960", times=times)
     if not frames:
         return False, list(QA_LETTERS), "no frames readable"
     reasons = []
+    face_hits = 0
     try:
         for p in frames:
-            reasons.extend(inspect_image(p, hook=hook, hook_lines=hook_lines))
+            im = cv2.imread(p)
+            reasons.extend(code_reject_reasons(im, hook=hook, hook_lines=hook_lines))
+            if face_score_top(im) >= FACE_SCORE_MIN:
+                face_hits += 1
+        if face_hits < FACE_HITS_NEED:
+            reasons.append(f"no confident face hits={face_hits}/{len(frames)}")
         if reasons:
-            return False, list("gi"), "; ".join(dict.fromkeys(reasons))
+            return False, _letters_for_reasons(reasons, face_hits), \
+                "; ".join(dict.fromkeys(reasons))
         b64s = [base64.b64encode(open(p, "rb").read()).decode() for p in frames]
         try:
             reply = _vision_text(b64s, QA_PROMPT, accept=_looks_qa_verdict)
         except Exception as e:
             return False, list(QA_LETTERS), f"qa vision error {e.__class__.__name__}"
-        return parse_verdict(reply)
+        passed, letters, reply = parse_verdict(reply)
+        # YuNet is the authority on (a). Laplacian already passed so (i) is
+        # code-true. (h) used to mean "on-foot character" -- dropped; (d)
+        # still requires vision to say the panel is GTA gameplay.
+        skip = {"i", "h"}
+        if face_hits >= FACE_HITS_NEED:
+            skip.add("a")
+        letters = [x for x in letters if x not in skip]
+        if letters:
+            return False, letters, reply
+        return True, [], reply
     finally:
         for p in frames:
             try:

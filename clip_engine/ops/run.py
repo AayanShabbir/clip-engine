@@ -269,21 +269,34 @@ def render_one(con, clip_row, accounts, src=None):
         if src is None or not os.path.exists(src):
             src = download_clip(clip_row["url"], cid, streamer)
         words, start, end = _scored_words(cid, src, clip_row)
-        # v3 moment gate: real gameplay only, no menus/loading screens; and a
-        # burned-in streamer caption overlay would double the subtitle track
-        gameplay, captions_overlay = qa.moment_gate(src)
+        # v3 moment gate: real gameplay only, no menus/loading screens.
+        # A burned-in streamer caption overlay in a fixed top/bottom band is
+        # cropped out of the gameplay source when the remainder still fills
+        # the panel at MAX_GAME_ZOOM; otherwise the clip is dropped.
+        moment = qa.moment_gate(src)
+        gameplay, captions_overlay = moment[0], moment[1]
+        caption_band = moment[2] if len(moment) > 2 else None
         if not gameplay:
             con.execute("UPDATE clips SET status='dropped', "
                         "reason='not live gameplay (menu/loading)' WHERE id=?",
                         (cid,)); con.commit()
             print(f"[sc] {cid} dropped: not live gameplay", flush=True)
             return False
+        overlay_band = None
         if captions_overlay:
-            con.execute("UPDATE clips SET status='dropped', "
-                        "reason='streamer caption overlay' WHERE id=?",
-                        (cid,)); con.commit()
-            print(f"[sc] {cid} dropped: streamer caption overlay", flush=True)
-            return False
+            band = (caption_band or "").lower()
+            sw, sh = probe_wh(src)
+            if band in ("top", "bottom") and sw and sh \
+                    and facecam.fills_panel(sw, sh, overlay_band=band):
+                overlay_band = band
+                print(f"[sc] {cid}: crop streamer caption overlay band={band}",
+                      flush=True)
+            else:
+                con.execute("UPDATE clips SET status='dropped', "
+                            "reason='streamer caption overlay' WHERE id=?",
+                            (cid,)); con.commit()
+                print(f"[sc] {cid} dropped: streamer caption overlay", flush=True)
+                return False
         # v3 face gate: no confident headshot -> not posted (no full-frame)
         box = facecam.require_face(streamer, src)
         if not box:
@@ -313,7 +326,8 @@ def render_one(con, clip_row, accounts, src=None):
         out = os.path.join(config.CLIPS_DIR, f"{streamer}_{cid}.mp4")
         os.makedirs(config.CLIPS_DIR, exist_ok=True)
         edit.render(src, out, start, end, words, "split", box, streamer,
-                    hook=hook, credit=f"twitch.tv/{streamer}")
+                    hook=hook, credit=f"twitch.tv/{streamer}",
+                    overlay_band=overlay_band)
         track = ""
         try:
             track = open(out + ".music.txt").read().strip()
@@ -343,7 +357,8 @@ def render_one(con, clip_row, accounts, src=None):
                               flush=True)
                         edit.render(src, out, start, end, words, "split", box2,
                                     streamer, hook=hook,
-                                    credit=f"twitch.tv/{streamer}")
+                                    credit=f"twitch.tv/{streamer}",
+                                    overlay_band=overlay_band)
                         passed, letters, verdict = qa.gate(out)
                 except edit.NoGameplay:
                     con.execute("UPDATE clips SET status='dropped', "

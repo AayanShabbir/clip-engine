@@ -150,11 +150,50 @@ def test_menu_screen_dropped(pipeline, monkeypatch):
 
 
 def test_caption_overlay_dropped(pipeline, monkeypatch):
+    # unknown / non-band overlay cannot be cropped -> still drop
     con, src = pipeline
     monkeypatch.setattr(run.qa, "moment_gate", lambda s: (True, True))
     assert not run.process_one(con, dict(CLIP), [], src=src)
     assert _clip_row(con)["reason"] == "streamer caption overlay"
     assert _posts(con) == 0
+
+
+def test_caption_overlay_other_band_dropped(pipeline, monkeypatch):
+    con, src = pipeline
+    monkeypatch.setattr(run.qa, "moment_gate", lambda s: (True, True, "other"))
+    assert not run.process_one(con, dict(CLIP), [], src=src)
+    assert _clip_row(con)["reason"] == "streamer caption overlay"
+    assert _posts(con) == 0
+
+
+def test_caption_overlay_cropped_not_dropped(pipeline, monkeypatch):
+    con, src = pipeline
+    monkeypatch.setattr(run.qa, "moment_gate", lambda s: (True, True, "bottom"))
+    monkeypatch.setattr(run, "probe_wh", lambda s: (1920, 1080))
+    assert run.process_one(con, dict(CLIP), [], src=src)
+    assert _clip_row(con)["status"] == "rendered"
+    assert _posts(con) == 1
+
+
+def test_overlay_band_still_fills_1080p():
+    from clip_engine.edit import layout as facecam
+    assert facecam.fills_panel(1920, 1080, overlay_band="bottom")
+    assert facecam.fills_panel(1920, 1080, overlay_band="top")
+    assert facecam.crop_fracs("bottom")[1] >= config.OVERLAY_BAND_FRAC - 1e-9
+    zoom_bot = facecam.gameplay_window(
+        1920, 1080, (0, 0, 2, 2), config.W,
+        config.H - int(config.H * config.SPLIT_FACE_FRAC),
+        overlay_band="bottom")
+    assert zoom_bot is not None
+    x, y, w, h = zoom_bot
+    game_h = config.H - int(config.H * config.SPLIT_FACE_FRAC)
+    assert max(config.W / w, game_h / h) <= config.MAX_GAME_ZOOM + 1e-6
+
+
+def test_overlay_band_too_thick_fails_zoom(monkeypatch):
+    from clip_engine.edit import layout as facecam
+    monkeypatch.setattr(config, "OVERLAY_BAND_FRAC", 0.40)
+    assert facecam.fills_panel(1920, 1080, overlay_band="bottom") is False
 
 
 def test_no_face_dropped(pipeline, monkeypatch):

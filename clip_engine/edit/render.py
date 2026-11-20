@@ -32,7 +32,7 @@ def gameplay_crop(sh, y0=0):
     return gh - gh % 2
 
 
-def split_vf(sw, sh, fw_, fh_, fx, fy, game=None):
+def split_vf(sw, sh, fw_, fh_, fx, fy, game=None, overlay_band=None):
     """Facecam crop on top, gameplay below; both panels exactly fill their
     half (face_h + game_h == H), full 1080 width, no gaps or letterbox.
 
@@ -44,7 +44,8 @@ def split_vf(sw, sh, fw_, fh_, fx, fy, game=None):
     game_h = config.H - face_h
     if game is None:
         game = facecam.gameplay_window(sw, sh, (fx, fy, fw_, fh_),
-                                       config.W, game_h)
+                                       config.W, game_h,
+                                       overlay_band=overlay_band)
     if game is None:
         raise NoGameplay("no gameplay")
     gx, gy, gw, gh = game
@@ -55,7 +56,7 @@ def split_vf(sw, sh, fw_, fh_, fx, fy, game=None):
 
 
 def render(src, out, start, end, words, layout, box, streamer, hook=None,
-           credit=None):
+           credit=None, overlay_band=None):
     """Render the trimmed clip. words: whisper words on the source timeline."""
     face_h = int(config.H * config.SPLIT_FACE_FRAC)
     game_h = config.H - face_h
@@ -79,7 +80,7 @@ def render(src, out, start, end, words, layout, box, streamer, hook=None,
         # even dims/offsets: libx264 needs even output and crop bounds must hold
         fx, fy = max(0, fx - (fx % 2)), max(0, fy - (fy % 2))
         fw_, fh_ = (fw_ - fw_ % 2), (fh_ - fh_ % 2)
-        vf = split_vf(sw, sh, fw_, fh_, fx, fy)
+        vf = split_vf(sw, sh, fw_, fh_, fx, fy, overlay_band=overlay_band)
         map_v = "[v]"
     else:
         vf = (f"[0:v]scale={config.W}:{config.H}"

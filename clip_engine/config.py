@@ -57,6 +57,7 @@ SPLIT_FACE_FRAC = 0.42
 GAME_SUB_CROP_FRAC = 0.13        # bottom of gameplay source cut before scaling
 GAME_TOP_CROP_FRAC = 0.10        # top of gameplay source cut (radio/HUD text)
 MAX_GAME_ZOOM = 1.35             # gameplay panel vs native crop, cap
+OVERLAY_BAND_FRAC = 0.18         # streamer caption bar; reallocates HUD/sub crop
 HOOK_FONT_SIZE = 74
 HOOK_MAX_LINE_CHARS = 26
 HOOK_PAD_X, HOOK_PAD_Y = 60, 34

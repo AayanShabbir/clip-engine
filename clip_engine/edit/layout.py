@@ -24,15 +24,23 @@ def _detector(frame_w, frame_h):
     return DET
 
 
-def detect_faces(frame_bgr):
-    """Boxes (x,y,w,h) of faces in one BGR frame (YuNet DNN; cv2>=5 has no
-    CascadeClassifier)."""
-    import cv2
+def detect_faces_scored(frame_bgr):
+    """Boxes (x, y, w, h, score) of faces in one BGR frame (YuNet DNN)."""
     h, w = frame_bgr.shape[:2]
     _, faces = _detector(w, h).detect(frame_bgr)
     if faces is None:
         return []
-    return [(int(f[0]), int(f[1]), int(f[2]), int(f[3])) for f in faces]
+    out = []
+    for f in faces:
+        score = float(f[14]) if len(f) > 14 else 0.0
+        out.append((int(f[0]), int(f[1]), int(f[2]), int(f[3]), score))
+    return out
+
+
+def detect_faces(frame_bgr):
+    """Boxes (x,y,w,h) of faces in one BGR frame (YuNet DNN; cv2>=5 has no
+    CascadeClassifier)."""
+    return [(x, y, w, h) for x, y, w, h, _ in detect_faces_scored(frame_bgr)]
 
 
 def grab_frames(video, times=(1.0, 3.0, 5.0, 7.0), size=480):
@@ -140,7 +148,30 @@ def require_face(streamer, src, need=4, samples=5):
     return None
 
 
-def gameplay_window(sw, sh, exclude_px, out_w, out_h, max_zoom=None):
+def crop_fracs(overlay_band=None):
+    """Top/bottom source crop fractions.
+
+    A streamer caption overlay in a fixed top/bottom band steals from the
+    opposite HUD/subtitle crop so 1080p still fills at MAX_GAME_ZOOM.
+    A band thicker than GAME_TOP+GAME_SUB spends extra gameplay height and
+    may fail the zoom cap (caller then drops the clip).
+    """
+    top = float(config.GAME_TOP_CROP_FRAC)
+    bot = float(config.GAME_SUB_CROP_FRAC)
+    budget = top + bot
+    need = float(getattr(config, "OVERLAY_BAND_FRAC", 0.18))
+    band = (overlay_band or "").lower()
+    if band == "bottom":
+        bot = max(bot, need)
+        top = max(0.0, budget - bot)
+    elif band == "top":
+        top = max(top, need)
+        bot = max(0.0, budget - top)
+    return top, bot
+
+
+def gameplay_window(sw, sh, exclude_px, out_w, out_h, max_zoom=None,
+                    top_frac=None, bot_frac=None, overlay_band=None):
     """Center-biased gameplay crop in source pixels, zoom capped.
 
     Gameplay is the source minus the facecam box (exclude_px = fx,fy,fw,fh),
@@ -152,8 +183,12 @@ def gameplay_window(sw, sh, exclude_px, out_w, out_h, max_zoom=None):
     at <= MAX_GAME_ZOOM.
     """
     max_zoom = config.MAX_GAME_ZOOM if max_zoom is None else max_zoom
-    top = int(sh * config.GAME_TOP_CROP_FRAC)
-    bot = int(sh * config.GAME_SUB_CROP_FRAC)
+    if top_frac is None or bot_frac is None:
+        t2, b2 = crop_fracs(overlay_band)
+        top_frac = t2 if top_frac is None else top_frac
+        bot_frac = b2 if bot_frac is None else bot_frac
+    top = int(sh * top_frac)
+    bot = int(sh * bot_frac)
     ax, ay, aw, ah = 0, top, sw, sh - top - bot
     aw -= aw % 2
     ah -= ah % 2
@@ -214,8 +249,8 @@ def gameplay_window(sw, sh, exclude_px, out_w, out_h, max_zoom=None):
 
 
 
-def fills_panel(sw, sh, max_zoom=None):
+def fills_panel(sw, sh, max_zoom=None, overlay_band=None):
     """True if a source of sw x sh can fill the gameplay panel at the zoom cap."""
     game_h = config.H - int(config.H * config.SPLIT_FACE_FRAC)
     return gameplay_window(sw, sh, (0, 0, 2, 2), config.W, game_h,
-                           max_zoom=max_zoom) is not None
+                           max_zoom=max_zoom, overlay_band=overlay_band) is not None
