@@ -167,7 +167,7 @@ def comedy_score(transcript, views=None):
     comedy >= 7 bar entirely."""
     from clip_engine.pick import comedy as llm
     from clip_engine.safety import masks
-    base = {"comedy": 5, "slurs": masks.has_slur(transcript), "sexual": False}
+    base = {"comedy": None, "slurs": True, "sexual": True}
     j = llm.ask_json(
         "Score this Twitch clip transcript as a funny moment for a viral "
         "TikTok clip page.\n"
@@ -183,10 +183,11 @@ def comedy_score(transcript, views=None):
         f"Transcript: {transcript[:900]}", fallback=None)
     if j and isinstance(j.get("comedy"), (int, float)):
         base["comedy"] = max(0.0, min(10.0, float(j["comedy"])))
-        base["slurs"] = bool(j.get("slurs", base["slurs"]))
+        base["slurs"] = bool(j.get("slurs", False)) or masks.has_slur(transcript)
         base["sexual"] = bool(j.get("sexual"))
         base["has_speech"] = bool(j.get("has_speech", True))
-    return base
+        return base
+    return {"comedy": None, "slurs": True, "sexual": True}
 
 
 def total_score(views, comedy):

@@ -17,5 +17,5 @@ def mask(text):
 
 
 def has_slur(text):
-    low = re.sub(r"[^a-z']", " ", text.lower())
-    return any(w in low.split() or w in low for w in SLURS if " " not in w)
+    tokens = re.findall(r"[a-z']+", (text or "").lower())
+    return any(t in SLURS for t in tokens)

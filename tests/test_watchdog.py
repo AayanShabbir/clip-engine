@@ -52,7 +52,7 @@ def test_check_chat_stale(env):
     got = wd.check(con, NOW, [], chat_fn=lambda now=None: False,
                    rendered_fn=lambda con, now: True,
                    failing_fn=lambda con, now, window=3600: False)
-    assert got == ["sc-live: no chat messages in 10 min"]
+    assert got == ["clip-live: no chat messages in 10 min"]
 
 
 def test_check_render_only_inside_ny_window(env, monkeypatch):
@@ -84,7 +84,7 @@ def test_run_check_alerts_only_on_transition(env, monkeypatch):
     posts = []
     monkeypatch.setattr(wd, "chat_alive", lambda now=None: True)
     monkeypatch.setattr(wd, "ny_hour", lambda now: 5)   # outside render window
-    dead = {"sc-live"}
+    dead = {"clip-live"}
 
     def active_fn(s):
         return s not in dead
@@ -140,7 +140,7 @@ def test_run_check_restart_once_then_alert(env, monkeypatch):
     monkeypatch.setattr(wd, "buffer_failing", lambda con, now, window=3600: False)
 
     def active_fn(s):
-        return s != "sc-queue"          # sc-queue never comes back
+        return s != "clip-publisher"          # clip-publisher never comes back
 
     def restart_fn(s):
         restarts.append(s)
@@ -150,14 +150,14 @@ def test_run_check_restart_once_then_alert(env, monkeypatch):
                               chat_fn=wd.chat_alive, restart_fn=restart_fn,
                               rendered_fn=wd.rendered_recently,
                               failing_fn=wd.buffer_failing, post=posts.append)
-    assert st == "broken" and restarts == ["sc-queue"]
-    assert posts == ["[WATCHDOG] BROKEN: sc-queue down"]
+    assert st == "broken" and restarts == ["clip-publisher"]
+    assert posts == ["[WATCHDOG] BROKEN: clip-publisher down"]
     # next pass: no second restart attempt, no second alert
     st, _ = wd.run_check(now=NOW, con=con, active_fn=active_fn,
                          chat_fn=wd.chat_alive, restart_fn=restart_fn,
                          rendered_fn=wd.rendered_recently,
                          failing_fn=wd.buffer_failing, post=posts.append)
-    assert restarts == ["sc-queue"] and posts == ["[WATCHDOG] BROKEN: sc-queue down"]
+    assert restarts == ["clip-publisher"] and posts == ["[WATCHDOG] BROKEN: clip-publisher down"]
 
 
 def test_chat_alive_reads_heartbeat(env):

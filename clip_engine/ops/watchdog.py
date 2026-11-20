@@ -21,7 +21,7 @@ from clip_engine import store as state
 SERVICES = tuple(
     s.strip() for s in os.environ.get(
         "CLIP_ENGINE_WATCH_SERVICES",
-        "stream-clipper,sc-queue,sc-live,uploader",
+        "clip-live,clip-worker,clip-publisher",
     ).split(",") if s.strip()
 )
 CHAT_SERVICES = ("sc-live", "clip-live")
@@ -124,7 +124,10 @@ def run_check(now=None, con=None, active_fn=is_active, chat_fn=chat_alive,
     status = "broken" if broken else "ok"
     detail = "; ".join(broken) if broken else (
         "restarted " + ",".join(restarted) if restarted else "all ok")
-    if status != st.get("status"):
+    prev_reasons = set(st.get("reasons") or [])
+    new_reasons = set(broken) - prev_reasons
+    recovered = st.get("status") == "broken" and status == "ok"
+    if new_reasons or recovered:
         try:
             (post or _post_discord)(
                 f"[WATCHDOG] {status.upper()}: {detail}")
@@ -132,8 +135,8 @@ def run_check(now=None, con=None, active_fn=is_active, chat_fn=chat_alive,
             print(f"[sc-watchdog] alert failed: {e.__class__.__name__}",
                   flush=True)
     st["status"] = status
-    if status == "ok":
-        st["restarted"] = []
+    st["reasons"] = list(broken)
+    st["restarted"] = [s for s in (st.get("restarted") or []) if s in still_dead]
     os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
     with open(STATE_FILE, "w") as f:
         json.dump(st, f)

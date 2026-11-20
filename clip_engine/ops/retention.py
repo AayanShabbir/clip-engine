@@ -175,9 +175,8 @@ def _clean_rendered(clips_dir, frames_dir, now, keep_s, protected, done, deleted
                 # no db rows at all: orphan cleanup
                 _unlink(p, deleted)
                 continue
-            # file not referenced by any done row: leave it unless orphan
-            # (path not in protected, not in done -> orphan render)
-            _unlink(p, deleted)
+            # file not referenced by a done post: leave it (may still be queued)
+            continue
 
 
 def sweep(con=None, now=None, work_dir=None, clips_dir=None, frames_dir=None,

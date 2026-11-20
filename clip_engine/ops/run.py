@@ -187,6 +187,11 @@ def score_one(con, clip_row, src=None):
                   f"{meta.get('language_probability') or 0:.2f}", flush=True)
             return None, src
         score = ingest.comedy_score(transcript, clip_row["views"])
+        if score.get("comedy") is None:
+            con.execute("UPDATE clips SET status='dropped', reason='llm failed' "
+                        "WHERE id=?", (cid,)); con.commit()
+            print(f"[sc] {cid} dropped: comedy llm failed", flush=True)
+            return None, src
         if score["slurs"] or score["sexual"] or masks_has_slur(transcript):
             con.execute("UPDATE clips SET status='dropped', reason='content filter' "
                         "WHERE id=?", (cid,)); con.commit()
@@ -376,30 +381,31 @@ def render_one(con, clip_row, accounts, src=None):
         else:
             # account capped/spacing: still post for approval, but never queue
             content = f"[STREAM] {hook} | {streamer} | {views} views | review"
+        row = {"clip_id": cid, "path": out, "streamer": streamer,
+               "views": views, "comedy": comedy, "hook": hook,
+               "text": text, "layout": "split",
+               "start": start, "end": end}
+        if idx is not None:
+            assign.write_row(con, row, ch["id"], idx, status="ready")
+        else:
+            assign.write_row(con, row, None, None, status="review")
         if os.environ.get("CLIP_ENGINE_SHADOW") == "1" or os.environ.get("PUBLISH_DRYRUN") == "1":
             print(f"[sc] SHADOW skip discord: {content}", flush=True)
             status, mid = 201, "shadow"
         else:
-            status, mid = post_discord.post_for_review(out, content)
-        if mid and status in (200, 201):
-            row = {"clip_id": cid, "path": out, "streamer": streamer,
-                   "views": views, "comedy": comedy, "hook": hook,
-                   "text": text, "layout": "split",
-                   "start": start, "end": end}
-            if idx is not None:
-                assign.write_row(con, row, ch["id"], idx, status="ready")
-            else:
-                assign.write_row(con, row, None, None, status="review")
+            try:
+                status, mid = post_discord.post_for_review(out, content)
+            except Exception as e:
+                print(f"[sc] {cid}: discord log failed {e.__class__.__name__}",
+                      flush=True)
+                status, mid = 0, None
+        if mid:
             con.execute(
                 "UPDATE posts SET discord_message_id=? WHERE clip_id=?", (mid, cid))
             con.commit()
-        else:
-            # no approval message -> it would never reach the veto/queue path
-            con.execute("UPDATE clips SET status='error', reason=? WHERE id=?",
-                        (f"discord post HTTP {status}", cid))
-            con.commit()
-            print(f"[sc] {cid}: discord post failed HTTP {status}", flush=True)
-            return False
+        if mid and status not in (200, 201):
+            print(f"[sc] {cid}: discord post HTTP {status} (row still queued)",
+                  flush=True)
         con.execute("UPDATE clips SET status='rendered' WHERE id=?", (cid,))
         con.commit()
         print(f"[sc] rendered {cid} ({streamer}, {views} views, comedy {comedy:.1f}, "
@@ -459,9 +465,17 @@ def preview_fallback(con, accounts):
             hook = edit.hook_for(" ".join(w["word"] for w in words))
             out = os.path.join(config.CLIPS_DIR,
                                f"preview_{clip_row['streamer']}_{clip_row['id']}.mp4")
+            st, _, detail = nsfw.gate(src)
+            if st != "ok":
+                print(f"[sc] preview nsfw skip {clip_row['id']}: {detail}", flush=True)
+                continue
             edit.render(src, out, start, end, words, layout, box,
                         clip_row["streamer"], hook=hook,
                         credit=f"twitch.tv/{clip_row['streamer']}")
+            passed, letters, verdict = qa.gate(out)
+            if not passed:
+                print(f"[sc] preview qa FAIL {clip_row['id']}: {verdict}", flush=True)
+                continue
             caption_frame(out, t=1.5)
             post_discord.post_for_review(
                 out, f"[PREVIEW] {hook} | {clip_row['streamer']} | "
@@ -482,8 +496,13 @@ def preview_fallback(con, accounts):
 def cleanup(con):
     # rendered clips older than 7 days + stale work files
     cutoff = time.time() - config.KEEP_RENDERED_DAYS * 86400
+    keep = set()
+    for (path,) in con.execute(
+            "SELECT path FROM posts WHERE status NOT IN "
+            "('sent','vetoed','dropped','failed') AND path IS NOT NULL"):
+        keep.add(os.path.abspath(path))
     for p in glob.glob(os.path.join(config.CLIPS_DIR, "*.mp4")):
-        if os.path.getmtime(p) < cutoff:
+        if os.path.getmtime(p) < cutoff and os.path.abspath(p) not in keep:
             os.remove(p)
             print(f"[sc] cleanup: removed old clip {os.path.basename(p)}", flush=True)
     for p in glob.glob(os.path.join(config.WORK_DIR, "*")):

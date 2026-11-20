@@ -251,6 +251,18 @@ def ring_segments(login):
     return sorted(out)
 
 
+def prune_all_rings(now=None, keep=RING_KEEP):
+    """Prune every login dir under WORK_DIR/live, even if GQL is down."""
+    root = os.path.join(config.WORK_DIR, "live")
+    if not os.path.isdir(root):
+        return 0
+    n = 0
+    for name in os.listdir(root):
+        if os.path.isdir(os.path.join(root, name)):
+            n += prune_ring(name, now=now, keep=keep)
+    return n
+
+
 def prune_ring(login, now=None, keep=RING_KEEP):
     """Delete ring segments older than `keep` seconds."""
     now = now if now is not None else time.time()
@@ -419,6 +431,7 @@ def tick(chat, recs, channels):
         if login not in rec_want or not recs[login].alive():
             recs[login].stop()
             del recs[login]
+            prune_ring(login)
     for login in rec_want:
         if login not in recs:
             r = Recorder(login)
@@ -432,7 +445,7 @@ def tick(chat, recs, channels):
         prune_ring(login)
     print(f"[sc-live] rec={len(recs)}/{RECORD_MAX} "
           f"load={os.getloadavg()[0]:.2f} "
-          f"disk_free={shutil.disk_usage(config.ROOT).free / 1e9:.0f}GB "
+          f"disk_free={shutil.disk_usage(config.WORK_DIR).free / 1e9:.0f}GB "
           f"ring={_ring_mb():.0f}MB", flush=True)
     return tgs
 
@@ -449,10 +462,26 @@ def main():
     print("[sc-live] live watcher started", flush=True)
     while True:
         try:
+            prune_all_rings()
+        except Exception as e:
+            print(f"[sc-live] prune failed: {e.__class__.__name__}: {str(e)[:200]}",
+                  flush=True)
+        try:
+            from clip_engine.ops import run as scrun
+            if scrun.free_gb(config.WORK_DIR) < config.MIN_FREE_GB:
+                for login in list(recs):
+                    recs[login].stop()
+                    del recs[login]
+                print("[sc-live] disk low on WORK_DIR; recorders stopped",
+                      flush=True)
+        except Exception as e:
+            print(f"[sc-live] disk check failed: {e.__class__.__name__}",
+                  flush=True)
+        try:
             tick(chat, recs, channels)
         except Exception as e:
-            print(f"[sc-live] tick failed: {e.__class__.__name__}: "
-                  f"{str(e)[:200]}", flush=True)
+            print(f"[sc-live] tick failed: {e.__class__.__name__}: {str(e)[:200]}",
+                  flush=True)
         time.sleep(REFRESH_SEC)
 
 
