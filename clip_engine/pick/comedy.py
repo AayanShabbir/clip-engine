@@ -1,8 +1,10 @@
-"""AGY bridge chat helper and modern clip-page hook generation."""
+"""Hook generation: 2026 meme captions via the AI provider order.
+
+Never calls the AGY bridge. chat() is the monkeypatch surface for tests.
+"""
 import json
 import os
 import re
-import urllib.request
 
 from clip_engine import config
 from clip_engine.safety import masks
@@ -17,8 +19,40 @@ _DANGLING = {"and", "it's", "the", "to", "of", "a", "is", "in", "on", "at",
              "with", "for", "but", "my", "your", "mid", "while", "during"}
 _HASHTAGS = "#gta6 #gta6clips #twitch #fyp"
 _GENERIC_HOOK = re.compile(r"^(?:\w+\s+)?(?:DID SOMETHING|IS THE NEW|X IS THE NEW Y)\b", re.I)
+_EMOJI_RE = re.compile(
+    r"[\U0001F000-\U0001FAFF\U00002700-\U000027BF\U00002600-\U000026FF"
+    r"\U0001F300-\U0001F9FF]")
 
-HOOK_PROMPT = """Write top-2026 clip-page hooks for a 16-24 year old TikTok user; funny > informative. Include Gen-Z reaction, chat/POV meme, quote-bait, and absurd takes; never generic like 'X did something' or 'X is the new Y'. Return exactly 6 distinct candidate hooks and the single pick most likely to be tapped. Use the clip context/transcript, be truthful, max 8 words per hook and at most one emoji. JSON only: {{"candidates":[six strings],"pick":string}}
+HOOK_PROMPT = """Write top-2026 clip-page hooks for a 16-24 year old TikTok user.
+Funny > informative. Brainrot / Gen-Z formats only, always true to the transcript.
+
+Formats to mix (use several across the 6 candidates):
+- 'bro really said 💀'
+- 'nah this is crazy 😭'
+- 'chat is he serious'
+- 'POV: …'
+- 'when the ___'
+- 'him:' / 'me:'
+- absurd understatement
+- all-caps quote bait
+
+Never generic like 'X did something' or 'X is the new Y'. Max 8 words, at most
+one emoji. Return exactly 6 distinct candidates and the single pick most
+likely to be tapped by a 16-24 year old. JSON only:
+{{\"candidates\":[six strings],\"pick\":string}}
+
+Few-shot (transcript → hook). Copy the ENERGY not the words unless they appear:
+1. "bro I didn't even mean to hit her" → "bro really said 💀"
+2. "are you serious right now chat" → "chat is he serious"
+3. "I'm just gonna drive" [crashes] → "nah this is crazy 😭"
+4. "watch this" [fails immediately] → "POV: you had it"
+5. "that's not that bad" [explosion] → "when the understatement hits"
+6. "I got this" [dies] → "him: I got this"
+7. "it's fine it's fine" → "the it's fine was a lie"
+8. "I'm him" → "I'M HIM 💀"
+9. "wait wait wait" → "the wait wait wait era"
+10. "oh no" → "oh no was an understatement"
+
 Clip: {context}
 Streamer: {name}
 Transcript: {transcript}"""
@@ -31,20 +65,9 @@ def short_name(login):
 
 
 def chat(prompt, max_tokens=120, temperature=0.2, timeout=30):
-    body = {"model": config.LLM_MODEL,
-            "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": max_tokens, "temperature": temperature}
-    key = os.environ.get("OPENCODE_GO_API_KEY") or os.environ.get("LLM_API_KEY")
-    req = urllib.request.Request(
-        config.LLM_BASE_URL.rstrip("/") + "/chat/completions",
-        data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json",
-                 "Authorization": "Bearer " + (key or ""),
-                 "User-Agent": "stream-clipper/1.0",
-                 "x-opencode-session": config.LLM_SESSION})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        out = json.loads(r.read())
-    return (out["choices"][0]["message"]["content"] or "").strip()
+    from clip_engine import ai
+    return ai.chat(prompt, max_tokens=max_tokens, temperature=temperature,
+                   timeout=timeout)
 
 
 def ask_json(prompt, fallback=None):
@@ -66,17 +89,46 @@ def _trim_dangling(s):
     return " ".join(words)
 
 
+def _emoji_count(s):
+    return len(_EMOJI_RE.findall(s or ""))
+
+
+def _keep_one_emoji(s):
+    seen = False
+    out = []
+    i = 0
+    while i < len(s):
+        m = _EMOJI_RE.match(s, i)
+        if m:
+            if not seen:
+                out.append(m.group(0))
+                seen = True
+            i = m.end()
+            continue
+        out.append(s[i])
+        i += 1
+    return "".join(out)
+
+
 def postprocess_hook(text, name=None):
     """Normalize a model hook and reject generic/non-hook text."""
     s = re.sub(r"#\S+", "", (text or "").strip().strip('"'))
     s = re.sub(r"\s+", " ", s).strip()
+    if not s:
+        return ""
+    s = _keep_one_emoji(s)
+    s = re.sub(r"\s+", " ", s).strip()
     words = s.split()
-    if not s or len(re.findall(r"[^\w\s]", s)) > 2:
+    # punctuation excluding emoji (meme colons/quotes are allowed)
+    punct = re.findall(r"[^\w\s]", s)
+    punct_n = max(0, len(punct) - _emoji_count(s))
+    if punct_n > 4:
         return ""
     s = " ".join(words[:MAX_HOOK_WORDS])
     words = s.split()
-    if sum(1 for c in s if ord(c) >= 0x1F000 or 0x2600 <= ord(c) <= 0x27BF) > 1:
-        return ""
+    if _emoji_count(s) > 1:
+        s = _keep_one_emoji(s)
+        words = s.split()
     if _GENERIC_HOOK.match(s) or len(words) < 2:
         return ""
     return _trim_dangling(masks.mask(s))
@@ -116,8 +168,23 @@ def pick_unique(cands, hooks):
     return None
 
 
+def fallback_hooks(transcript, name="streamer"):
+    """Deterministic meme-ish candidates when no AI provider is reachable."""
+    words = [w for w in re.findall(r"[A-Za-z']+", transcript or "") if w]
+    snippet = " ".join(words[:6]) if words else "this clip"
+    quote = " ".join(words[:4]).upper() if words else "NO WAY"
+    return [
+        f"bro really said 💀",
+        f"nah this is crazy 😭",
+        f"chat is he serious",
+        f"POV: {snippet}"[:48],
+        f"when the {name} happens",
+        f"{quote} 💀" if len(quote.split()) >= 2 else f"him: {snippet[:24]}",
+    ]
+
+
 def hook_for(transcript, context="GTA 6 clip", streamer=None, hooks=None):
-    """One AGY call returns six options and a preferred pick; uniqueness is
+    """One call returns six options and a preferred pick; uniqueness is
     enforced against the last 200 hooks before returning the selected hook."""
     name = short_name(streamer) if streamer else "streamer"
     try:
