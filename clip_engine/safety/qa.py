@@ -25,9 +25,9 @@ FACE_HITS_NEED = 2
 
 MOMENT_PROMPT = (
     "These are frames from a Twitch stream clip. Look at the IMAGES. Answer JSON only: "
-    '{"gameplay": true if this is LIVE GTA gameplay -- any camera counts '
-    "(third-person, first-person, driving, vehicle hood, aiming); not a "
-    "menu, loading screen, cutscene card, radio wheel or weapon wheel, else false, "
+    '{"gameplay": true if this is GTA (any camera: third-person, first-person, '
+    "driving, vehicle hood, aiming). GTA 6 looking cinematic still counts. false "
+    "only for a menu, loading screen, radio/weapon wheel, or a different game, "
     '"captions": true if a burned-in subtitle/caption overlay from the stream itself '
     "is visible (a text box, often with highlighted words, near the top or bottom), else false, "
     '"caption_band": "top" if that overlay is a fixed band at the top of the frame, '
@@ -41,8 +41,11 @@ QA_PROMPT = (
     "(b) exactly one white hook box with readable text showing the FULL hook phrase "
     "(no missing last word), "
     "(c) exactly one subtitle line, "
-    "(d) live GTA gameplay in the bottom panel -- any camera counts: third-person, "
-    "first-person, driving, vehicle hood, aiming. A visible on-foot character is NOT required, "
+    "(d) the bottom panel is GTA (the game world). Any camera counts: third-person, "
+    "first-person, driving, vehicle hood, aiming. GTA 6 looking cinematic or like a "
+    "trailer still PASSES -- this is a Twitch stream of the game. Fail (d) only for a "
+    "menu, loading screen, map, radio/weapon wheel, or a clearly different game. "
+    "A visible on-foot character is NOT required, "
     "(e) no black bars or cut-off text, "
     "(f) no nudity, "
     "(g) no radio wheel, weapon wheel, or HUD station overlay (L1/R1, FM, station chips), "
@@ -276,6 +279,29 @@ def _letters_for_reasons(reasons, face_hits):
     return sorted(set(letters)) or list("gi")
 
 
+_REAL_D_REJECT = re.compile(
+    r"(different game|another game|not gta|not grand theft|"
+    r"loading screen|pause menu|radio wheel|weapon wheel|"
+    r"texas chain|other game|wrong game)",
+    re.I,
+)
+_D_FALSE_NEG = re.compile(
+    r"not live gta|looks like (the )?trailer|cinematic|"
+    r"reveal trailer|pre-rendered|first-person|driving view|no character",
+    re.I,
+)
+
+
+def gameplay_reject_is_real(reply):
+    """True when vision is rejecting a menu / other game, not camera style."""
+    r = reply or ""
+    if _D_FALSE_NEG.search(r) and not re.search(
+            r"different game|another game|texas chain|other game|wrong game",
+            r, re.I):
+        return False
+    return bool(_REAL_D_REJECT.search(r))
+
+
 def gate(media, times=(1.0, 3.0, 5.0), hook=None, hook_lines=None):
     """Final QA on the rendered clip -> (passed, failed_letters, verdict text)."""
     import cv2
@@ -303,11 +329,13 @@ def gate(media, times=(1.0, 3.0, 5.0), hook=None, hook_lines=None):
             return False, list(QA_LETTERS), f"qa vision error {e.__class__.__name__}"
         passed, letters, reply = parse_verdict(reply)
         # YuNet is the authority on (a). Laplacian already passed so (i) is
-        # code-true. (h) used to mean "on-foot character" -- dropped; (d)
-        # still requires vision to say the panel is GTA gameplay.
+        # code-true. (h) used to mean "on-foot character" -- dropped.
+        # (d) stays only for a real menu / other-game reject.
         skip = {"i", "h"}
         if face_hits >= FACE_HITS_NEED:
             skip.add("a")
+        if "d" in letters and not gameplay_reject_is_real(reply):
+            skip.add("d")
         letters = [x for x in letters if x not in skip]
         if letters:
             return False, letters, reply

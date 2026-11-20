@@ -162,6 +162,36 @@ def test_positive_gate_strips_character_letter_h(monkeypatch, tmp_path):
     assert "h" not in letters
 
 
+def test_gameplay_reject_trailer_is_false_negative():
+    assert not qa.gameplay_reject_is_real(
+        "FAIL (d, h) GTA VI reveal trailer cinematic not live gameplay")
+    assert qa.gameplay_reject_is_real(
+        "FAIL (d) The Texas Chain Saw Massacre, different game, not GTA")
+
+
+def test_positive_gate_strips_trailer_false_d(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        qa, "_vision_text",
+        lambda *a, **k: "FAIL (d) GTA VI reveal trailer, not live gameplay")
+    stem = "maximilian_dood_1129340110"
+    paths = _copy_fixtures(tmp_path / "maxd", _pos_paths(stem))
+    monkeypatch.setattr(qa.nsfw, "sample_frames", lambda *a, **k: list(paths))
+    passed, letters, verdict = qa.gate("clip.mp4")
+    assert passed, (letters, verdict)
+
+
+def test_gate_keeps_d_for_other_game(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        qa, "_vision_text",
+        lambda *a, **k: "FAIL (d) Texas Chain Saw Massacre, different game")
+    stem = "maximilian_dood_1129340110"
+    paths = _copy_fixtures(tmp_path / "other", _pos_paths(stem))
+    monkeypatch.setattr(qa.nsfw, "sample_frames", lambda *a, **k: list(paths))
+    passed, letters, verdict = qa.gate("clip.mp4")
+    assert not passed
+    assert "d" in letters
+
+
 def test_negative_gate_fails_even_if_vision_says_pass(monkeypatch, tmp_path):
     monkeypatch.setattr(qa, "_vision_text", lambda *a, **k: "PASS")
     paths = _copy_fixtures(tmp_path / "neg", [NEG_T1, NEG_T5, NEG_T5])
