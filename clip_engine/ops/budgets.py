@@ -10,6 +10,10 @@ from datetime import datetime, timezone
 
 DAILY_LIMIT = 600
 WINDOW_15M_LIMIT = 150
+
+
+class BudgetExceeded(Exception):
+    """Local Buffer call budget would be exceeded."""
 LOW_REMAINING = 60
 CHANNELS_TTL_S = 6 * 3600
 MIRROR_INTERVAL_S = 30 * 60
@@ -45,6 +49,10 @@ CREATE TABLE IF NOT EXISTS kv (
   key TEXT PRIMARY KEY,
   value TEXT,
   updated_at REAL
+);
+CREATE TABLE IF NOT EXISTS budget_events (
+  name TEXT NOT NULL,
+  ts REAL NOT NULL
 );
 """)
     con.commit()
@@ -129,13 +137,48 @@ def remaining_low(threshold=LOW_REMAINING):
 def increment(con=None, name="buffer", n=1, now=None):
     con = con or connection()
     ensure_schema(con)
+    now = time.time() if now is None else now
     day = day_key(now)
     con.execute(
         "INSERT INTO budgets (name, day, count) VALUES (?, ?, ?)"
         " ON CONFLICT(name, day) DO UPDATE SET count = count + ?",
         (name, day, n, n))
+    for _ in range(n):
+        con.execute("INSERT INTO budget_events (name, ts) VALUES (?, ?)",
+                    (name, now))
     con.commit()
     return today_count(con, name, now)
+
+
+def window_count(con=None, name="buffer", now=None, window=900):
+    con = con or connection()
+    ensure_schema(con)
+    now = time.time() if now is None else now
+    row = con.execute(
+        "SELECT COUNT(*) FROM budget_events WHERE name=? AND ts > ?",
+        (name, now - window)).fetchone()
+    return int(row[0])
+
+
+def prepare_send(con=None, name="buffer", now=None, sleeper=None):
+    """Count, then refuse/wait BEFORE the HTTP request."""
+    con = con or connection()
+    ensure_schema(con)
+    now = time.time() if now is None else now
+    if today_count(con, name, now) >= DAILY_LIMIT:
+        raise BudgetExceeded("daily 600")
+    if window_count(con, name, now) >= WINDOW_15M_LIMIT:
+        row = con.execute(
+            "SELECT MIN(ts) FROM budget_events WHERE name=? AND ts > ?",
+            (name, now - 900)).fetchone()
+        oldest = float(row[0] or now)
+        wait = max(0.0, oldest + 900 - now)
+        if sleeper and wait > 0:
+            sleeper(wait)
+            if window_count(con, name, now=now + wait) < WINDOW_15M_LIMIT:
+                return True
+        raise BudgetExceeded("15min 150")
+    return True
 
 
 def today_count(con=None, name="buffer", now=None):

@@ -42,9 +42,10 @@ EDIT_MUTATION = """mutation EditPost {
       ... on MutationError { message } } }"""
 
 POSTS_QUERY = """query {
-  posts(first: %(first)s, input: {organizationId: %(orgId)s
+  posts(first: %(first)s, after: %(after)s, input: {organizationId: %(orgId)s
     filter: {channelIds: %(channelIds)s status: [scheduled, sent]}})
-  { edges { node { id text status dueAt channelId } } } }"""
+  { edges { cursor node { id text status dueAt channelId } }
+    pageInfo { hasNextPage endCursor } } }"""
 
 
 def build_payload(text, channel_id, video_url, due_at=None):
@@ -65,6 +66,7 @@ def render_request(payload):
 
 
 def send(payload):
+    budgets.prepare_send(sleeper=_sleep)
     req = urllib.request.Request(config.API, data=json.dumps(payload).encode(), headers={
         "Content-Type": "application/json",
         "Authorization": "Bearer " + config.require_secret("BUFFER_API_KEY")})
@@ -149,12 +151,28 @@ def edit_post(post_id, due_at):
 
 
 def scheduled_posts(organization_id, channel_ids, first=50):
-    """Scheduled + sent posts for these channels: the taken dueAt slots."""
-    q = POSTS_QUERY % {"first": first, "orgId": json.dumps(organization_id),
-                       "channelIds": json.dumps(channel_ids)}
-    data = send({"query": q})
-    edges = data.get("data", {}).get("posts", {}).get("edges") or []
-    return [e["node"] for e in edges]
+    """Scheduled + sent posts for these channels: the taken dueAt slots.
+
+    Pages until hasNextPage is false. A truncated page raises so the tick
+    skips instead of scheduling from an incomplete set.
+    """
+    out, after = [], None
+    while True:
+        q = POSTS_QUERY % {"first": first, "after": json.dumps(after),
+                           "orgId": json.dumps(organization_id),
+                           "channelIds": json.dumps(channel_ids)}
+        data = send({"query": q})
+        conn = (data.get("data") or {}).get("posts") or {}
+        edges = conn.get("edges") or []
+        out.extend(e["node"] for e in edges if e.get("node"))
+        info = conn.get("pageInfo") or {}
+        if not info.get("hasNextPage"):
+            return out
+        after = info.get("endCursor")
+        if not after and edges:
+            after = edges[-1].get("cursor")
+        if not after:
+            raise RuntimeError("truncated scheduled posts page")
 
 
 def cached_scheduled_posts(organization_id, channel_ids, first=50,
@@ -166,7 +184,7 @@ def cached_scheduled_posts(organization_id, channel_ids, first=50,
     """
     con = con or budgets.connection()
     now = time.time() if now is None else now
-    key = "buffer.scheduled_posts"
+    key = "buffer.scheduled_posts:" + ",".join(sorted(channel_ids or []))
     hit = budgets.cache_get_json(con, key, budgets.MIRROR_INTERVAL_S, now=now)
     if hit is not None and not force:
         return hit
