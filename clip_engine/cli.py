@@ -1,11 +1,15 @@
 """Thin dispatch to the existing loops.
 
 Usage: python -m clip_engine <cmd>
-  live | worker | once | publisher | watchdog | uploader | gta
+  live | worker | once | publisher | watchdog | drive
 """
 from __future__ import annotations
 
+import os
 import sys
+
+
+_NEED_HOME = {"live", "worker", "run", "publisher", "queue", "watchdog"}
 
 
 def main(argv=None):
@@ -14,6 +18,10 @@ def main(argv=None):
         print(__doc__.strip(), file=sys.stderr)
         return 0
     cmd, rest = argv[0], argv[1:]
+    if cmd in _NEED_HOME and not os.environ.get("CLIP_ENGINE_HOME"):
+        if os.environ.get("CLIP_ENGINE_REQUIRE_HOME") == "1":
+            print("CLIP_ENGINE_HOME is required", file=sys.stderr)
+            return 2
     if cmd == "live":
         from clip_engine.sources.live_chat import main as fn
         sys.argv = [sys.argv[0], *rest]
@@ -34,13 +42,10 @@ def main(argv=None):
         from clip_engine.ops.watchdog import main as fn
         sys.argv = [sys.argv[0], *rest]
         return fn()
-    if cmd == "uploader":
-        from clip_engine.publish.uploader_main import main as fn
-        return fn(rest)
-    if cmd in ("gta", "clipper"):
-        from clip_engine.ops.gta_main import main as fn
-        sys.argv = [sys.argv[0], *rest]
-        return fn()
+    if cmd == "drive":
+        from clip_engine.sources.drive import ingest
+        ingest()
+        return 0
     print(f"unknown command: {cmd}", file=sys.stderr)
     print(__doc__.strip(), file=sys.stderr)
     return 2

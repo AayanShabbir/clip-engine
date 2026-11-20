@@ -1,6 +1,6 @@
 import glob, os, re, subprocess
 
-from clip_engine.edit import clean
+from clip_engine.legacy import clean
 
 W, H = 1080, 1920
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

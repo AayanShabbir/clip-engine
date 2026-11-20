@@ -1,7 +1,7 @@
 import json, os, urllib.request
 
-from clip_engine.edit import clean
-from clip_engine import gta_config as config
+from clip_engine.legacy import clean
+from clip_engine.legacy import gta_config as config
 
 HOOK_SOURCE = "fallback"
 

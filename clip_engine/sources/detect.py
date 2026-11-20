@@ -1,8 +1,10 @@
 import os, re, subprocess
 import numpy as np
-from clip_engine import gta_config as config
+from clip_engine import config
 
 SR = 16000
+KEYWORDS = ["bro", "no way", "what", "lmao", "lol", "run", "bruh",
+            "oh my god", "yo", "dude", "wait"]
 WIN = 0.5
 
 
@@ -138,7 +140,7 @@ def candidate_windows(peaks, duration, words=None, segs=None):
 
 def _hits(text):
     toks = re.findall(r"[a-z]+", text.lower())
-    return sum(t in config.KEYWORDS for t in toks) + \
+    return sum(t in KEYWORDS for t in toks) + \
         sum(text.lower().count(k) for k in ("no way", "oh my god"))
 
 

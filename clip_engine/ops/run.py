@@ -21,8 +21,6 @@ from clip_engine.safety import qa
 from clip_engine import store as state
 from clip_engine.pick import transcribe as tr
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(config.UPLOADER_DB)))
-
 
 def now_iso():
     return datetime.now(timezone.utc).isoformat()
@@ -60,6 +58,9 @@ def source_usable(src):
 
 def download_clip(url, clip_id, streamer):
     os.makedirs(config.WORK_DIR, exist_ok=True)
+    if not str(url).startswith("http"):
+        from clip_engine.sources import drive
+        return drive.fetch_to_work(url, clip_id)
     out = os.path.join(config.WORK_DIR, f"{streamer}_{clip_id}.mp4")
     r = subprocess.run(
         ["yt-dlp", "--no-warnings", "-f",

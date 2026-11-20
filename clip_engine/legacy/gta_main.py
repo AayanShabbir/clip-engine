@@ -1,11 +1,11 @@
 import argparse, json, os, subprocess, sys, time, traceback
-from clip_engine import gta_config as config
-from clip_engine import gta_db as db
-from clip_engine.publish import gta_discord as discord_post
+from clip_engine.legacy import gta_config as config
+from clip_engine.legacy import gta_db as db
+from clip_engine.legacy import gta_discord as discord_post
 from clip_engine.sources import drive as ingest
 from clip_engine.sources import detect
-from clip_engine.pick import rank
-from clip_engine.edit import gta_edit as edit
+from clip_engine.legacy import rank
+from clip_engine.legacy import gta_edit as edit
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DB_PATH = os.path.join(ROOT, "state.db")
