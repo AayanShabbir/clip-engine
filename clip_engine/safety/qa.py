@@ -36,7 +36,7 @@ MOMENT_PROMPT = (
     '"radio_wheel": true if a radio/weapon wheel or HUD station overlay is visible}'
 )
 QA_PROMPT = (
-    "Vertical clip check. Look at the IMAGES, not prior text. "
+    "Reply with ONE line: PASS or FAIL (letters). Look at the IMAGES, not prior text. "
     "(a) a human face in the top panel, "
     "(b) exactly one white hook box with readable text showing the FULL hook phrase "
     "(no missing last word), "
@@ -293,8 +293,14 @@ _D_FALSE_NEG = re.compile(
 
 
 def gameplay_reject_is_real(reply):
-    """True when vision is rejecting a menu / other game, not camera style."""
+    """True when vision is rejecting a menu / other game, not camera style.
+
+    Long chain-of-thought rambles (Wait..., listing many titles) are not
+    image-grounded; they must not veto a sharp GTA panel.
+    """
     r = reply or ""
+    if len(r) > 400 or r.lower().count("wait") >= 1:
+        return False
     if _D_FALSE_NEG.search(r) and not re.search(
             r"different game|another game|texas chain|other game|wrong game",
             r, re.I):

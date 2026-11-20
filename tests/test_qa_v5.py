@@ -167,6 +167,10 @@ def test_gameplay_reject_trailer_is_false_negative():
         "FAIL (d, h) GTA VI reveal trailer cinematic not live gameplay")
     assert qa.gameplay_reject_is_real(
         "FAIL (d) The Texas Chain Saw Massacre, different game, not GTA")
+    ramble = (
+        "Wait, looking at the graphics... Last of Us? GTA V mod? "
+        "The Texas Chain Saw Massacre? FAIL (d), (h) " * 4)
+    assert not qa.gameplay_reject_is_real(ramble)
 
 
 def test_positive_gate_strips_trailer_false_d(monkeypatch, tmp_path):
