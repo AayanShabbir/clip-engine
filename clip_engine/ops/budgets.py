@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 
 DAILY_LIMIT = 600
 WINDOW_15M_LIMIT = 150
+GITHUB_MODELS_DAILY = 120
+DAILY_LIMITS = {"buffer": DAILY_LIMIT, "github_models": GITHUB_MODELS_DAILY}
 
 
 class BudgetExceeded(Exception):
@@ -160,13 +162,20 @@ def window_count(con=None, name="buffer", now=None, window=900):
     return int(row[0])
 
 
+def daily_limit_for(name="buffer"):
+    return DAILY_LIMITS.get(name, DAILY_LIMIT)
+
+
 def prepare_send(con=None, name="buffer", now=None, sleeper=None):
     """Count, then refuse/wait BEFORE the HTTP request."""
     con = con or connection()
     ensure_schema(con)
     now = time.time() if now is None else now
-    if today_count(con, name, now) >= DAILY_LIMIT:
-        raise BudgetExceeded("daily 600")
+    limit = daily_limit_for(name)
+    if today_count(con, name, now) >= limit:
+        raise BudgetExceeded(f"daily {limit}")
+    if name != "buffer":
+        return True
     if window_count(con, name, now) >= WINDOW_15M_LIMIT:
         row = con.execute(
             "SELECT MIN(ts) FROM budget_events WHERE name=? AND ts > ?",
@@ -197,7 +206,7 @@ def log_tick(con=None, name="buffer", now=None):
     n = today_count(con, name, now)
     rem = RATE.get("remaining")
     rem_s = "n/a" if rem is None else str(rem)
-    print(f"[budget] {name} calls today={n}/{DAILY_LIMIT} "
+    print(f"[budget] {name} calls today={n}/{daily_limit_for(name)} "
           f"hdr_remaining={rem_s}", flush=True)
     return n
 

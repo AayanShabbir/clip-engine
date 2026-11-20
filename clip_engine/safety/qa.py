@@ -82,41 +82,21 @@ def _looks_moment_json(reply):
 
 
 def _vision_text(b64s, prompt, timeout=60, accept=None):
-    """Reply text of one vision chat call; tries each vision model in order.
+    """Reply text of one vision chat call through clip_engine.ai.
 
     A non-empty reply that is not image-grounded (no verdict / no JSON key)
-    is a transport failure: try the next model. Never accept the text-LLM.
+    is a transport failure. Never accept the text-LLM. AGY is never called.
     """
-    last = None
     accept = accept or (lambda r: bool((r or "").strip()))
-    body_base_content = [{"type": "text", "text": prompt}]
-    body_base_content += [{"type": "image_url",
-                           "image_url": {"url": "data:image/jpeg;base64," + b}}
-                          for b in b64s]
-    for model in vision_models():
-        try:
-            body = {"model": model, "max_tokens": 400,
-                    "messages": [{"role": "user", "content": body_base_content}]}
-            req = urllib.request.Request(
-                config.VISION_BASE_URL.rstrip("/") + "/chat/completions",
-                data=json.dumps(body).encode(),
-                headers={"Content-Type": "application/json",
-                         "Authorization": "Bearer " + (_key() or ""),
-                         "User-Agent": "stream-clipper/1.0",
-                         "x-opencode-session": "stream-clipper-qa"})
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                out = json.loads(r.read())
-            reply = (out["choices"][0]["message"]["content"] or "").strip()
-            if not reply:
-                raise RuntimeError("vision returned empty content")
-            if not accept(reply):
-                raise RuntimeError("non-visual reply")
-            return reply
-        except Exception as e:
-            last = e
-            print(f"[sc] qa vision {model} failed: {e.__class__.__name__}",
-                  flush=True)
-    raise RuntimeError(f"all vision models failed ({last.__class__.__name__})")
+    from clip_engine import ai
+    try:
+        reply = ai.vision(prompt, b64s, timeout=timeout, accept=accept)
+        if not reply:
+            raise RuntimeError("vision returned empty content")
+        return reply
+    except Exception as e:
+        print(f"[sc] qa vision failed: {e.__class__.__name__}", flush=True)
+        raise RuntimeError(f"all vision models failed ({e.__class__.__name__})")
 
 
 def _gameplay_gray(frame_bgr):

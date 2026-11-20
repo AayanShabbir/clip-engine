@@ -73,7 +73,8 @@ CAPTION_FONT = os.path.join(ROOT, "assets", "fonts", "Montserrat-Black.ttf")
 EMOJI_FONT = "/usr/share/fonts/noto/NotoColorEmoji.ttf"
 DEJAVU_BOLD = "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"
 
-LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "http://127.0.0.1:8795/v1")
+LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "https://opencode.ai/zen/go/v1")
+AI_PROVIDERS = os.environ.get("AI_PROVIDERS", "github,opencode")
 LLM_MODEL = os.environ.get("LLM_MODEL", "gemini-3.8-flash-medium")
 PINNED_VISION_MODEL = "gemini-3.8-flash-medium"
 VISION_BASE_URL = os.environ.get("VISION_BASE_URL", LLM_BASE_URL)

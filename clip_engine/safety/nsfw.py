@@ -101,6 +101,19 @@ def _vision_verdict(b64, model, timeout=60):
 
 def _vision_check(b64s):
     """(per-frame UNSAFE list, model used or None) — each model tries all frames."""
+    from clip_engine import ai
+    if ai.github_available():
+        try:
+            out = []
+            for b in b64s:
+                reply = (ai.github_vision(_PROMPT, [b]) or "").strip().upper()
+                if "UNSAFE" not in reply and "SAFE" not in reply:
+                    raise RuntimeError("non-visual nsfw reply")
+                out.append("UNSAFE" in reply)
+            return out, "openai/gpt-4.1-mini"
+        except Exception as e:
+            print(f"[sc] nsfw github vision failed: {e.__class__.__name__}",
+                  flush=True)
     for model in config.vision_models():
         try:
             return [_vision_verdict(b, model) for b in b64s], model
