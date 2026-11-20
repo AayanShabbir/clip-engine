@@ -74,7 +74,28 @@ DEJAVU_BOLD = "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"
 
 LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "http://127.0.0.1:8795/v1")
 LLM_MODEL = os.environ.get("LLM_MODEL", "gemini-3.8-flash-medium")
+PINNED_VISION_MODEL = "gemini-3.8-flash-medium"
 VISION_BASE_URL = os.environ.get("VISION_BASE_URL", LLM_BASE_URL)
-VISION_MODEL = os.environ.get("VISION_MODEL", LLM_MODEL)
+VISION_MODEL = os.environ.get("VISION_MODEL", PINNED_VISION_MODEL)
 LLM_SESSION = "stream-clipper"
 WHISPER_MODEL = os.environ.get("CLIPPER_WHISPER_MODEL", "large-v3-turbo")
+
+if os.environ.get("CLIP_ENGINE_REQUIRE_HOME") == "1" and not os.environ.get("CLIP_ENGINE_HOME"):
+    raise SystemExit("CLIP_ENGINE_HOME is required")
+
+
+def _is_text_llm(name):
+    n = (name or "").lower()
+    return n.startswith("glm") or n.startswith("gpt-oss") or n.startswith("deepseek")
+
+
+def vision_models():
+    """Vision-capable models only. Never the text LLM (glm-*)."""
+    env = (os.environ.get("VISION_MODEL") or "").strip() or PINNED_VISION_MODEL
+    out = []
+    for m in (env, PINNED_VISION_MODEL, "gemini-4-argon"):
+        if not m or _is_text_llm(m):
+            continue
+        if m not in out:
+            out.append(m)
+    return tuple(out) or (PINNED_VISION_MODEL,)

@@ -17,7 +17,6 @@ from clip_engine import config
 THRESHOLD = float(os.environ.get("SC_NSFW_THRESHOLD", "0.5"))
 _FRAMES = 6
 _VISION_FRAMES = 4
-_VISION_MODELS = (config.VISION_MODEL, "gemini-4-argon", "qwen3.8-flash")
 _PROMPT = ("This is a frame from a GTA video game clip. Does it show nudity, "
            "a sex scene, or sexual content (including in-game/rendered "
            "characters)? Answer SAFE or UNSAFE only.")
@@ -32,8 +31,8 @@ def _model():
     return _fn
 
 
-def sample_frames(media, n=_FRAMES, ext="png", scale=None):
-    """Extract n frames at even timestamps into work dir; returns existing paths."""
+def sample_frames(media, n=_FRAMES, ext="png", scale=None, times=None):
+    """Extract frames at `times` (seconds) or n even timestamps. Returns paths."""
     r = subprocess.run(
         ["ffprobe", "-v", "error", "-show_entries", "format=duration",
          "-of", "csv=p=0", media], capture_output=True, text=True)
@@ -44,9 +43,13 @@ def sample_frames(media, n=_FRAMES, ext="png", scale=None):
     os.makedirs(config.WORK_DIR, exist_ok=True)
     base = os.path.splitext(os.path.basename(media))[0]
     vf = ["-vf", "scale=" + scale] if scale else []
+    if times:
+        stamps = [float(t) for t in times]
+    else:
+        stamps = [dur * (i + 0.5) / n for i in range(n)]
     paths = []
-    for i in range(n):
-        t = dur * (i + 0.5) / n
+    for i, t in enumerate(stamps):
+        t = min(max(0.0, t), max(dur - 0.05, 0.0))
         out = os.path.join(config.WORK_DIR, f"{base}.nsfw{i}.{ext}")
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", str(t),
                         "-i", media, "-frames:v", "1", *vf, out],
@@ -91,12 +94,14 @@ def _vision_verdict(b64, model, timeout=60):
     with urllib.request.urlopen(req, timeout=timeout) as r:
         out = json.loads(r.read())
     reply = (out["choices"][0]["message"]["content"] or "").strip().upper()
+    if "UNSAFE" not in reply and "SAFE" not in reply:
+        raise RuntimeError("non-visual nsfw reply")
     return "UNSAFE" in reply
 
 
 def _vision_check(b64s):
     """(per-frame UNSAFE list, model used or None) — each model tries all frames."""
-    for model in _VISION_MODELS:
+    for model in config.vision_models():
         try:
             return [_vision_verdict(b, model) for b in b64s], model
         except Exception as e:

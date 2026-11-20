@@ -54,7 +54,7 @@ def test_qa_verdict_parsing():
 def test_qa_gate_no_frames_fails_closed(monkeypatch, tmp_path):
     monkeypatch.setattr(qa.nsfw, "sample_frames", lambda *a, **k: [])
     passed, letters, verdict = qa.gate(str(tmp_path / "nope.mp4"))
-    assert not passed and letters == list("abcdef")
+    assert not passed and letters == list("abcdefghij")
 
 
 def test_face_required_gate(monkeypatch):

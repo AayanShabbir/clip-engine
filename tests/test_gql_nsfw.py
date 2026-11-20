@@ -191,19 +191,17 @@ class TestVisionGate(unittest.TestCase):
         self.assertEqual(requested.count("gemini-4-argon"), 4)
 
     def test_fallback_model_on_gemini_error(self):
-        status, requested, detail = self._run_gate({"qwen3.8-flash": "SAFE"})
+        models = list(nsfw.config.vision_models())
+        self.assertGreaterEqual(len(models), 2)
+        status, requested, detail = self._run_gate({models[-1]: "SAFE"})
         self.assertEqual(status, "ok")
-        self.assertEqual(requested,
-                         [nsfw.config.VISION_MODEL] + ["gemini-4-argon"] +
-                         ["qwen3.8-flash"] * 4)
-        self.assertIn("qwen3.8-flash", detail)
+        self.assertEqual(requested, [models[0]] + [models[-1]] * 4)
+        self.assertIn(models[-1], detail)
 
     def test_both_models_error_fails_closed(self):
         status, requested, detail = self._run_gate({})
         self.assertEqual(status, "review")
-        self.assertEqual(set(requested),
-                         {nsfw.config.VISION_MODEL, "gemini-4-argon",
-                          "qwen3.8-flash"})
+        self.assertEqual(set(requested), set(nsfw.config.vision_models()))
         self.assertIn("error", detail)
 
     def test_opennsfw2_over_threshold_skips_vision(self):
