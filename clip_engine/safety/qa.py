@@ -296,7 +296,8 @@ def gameplay_reject_is_real(reply):
     """True when vision is rejecting a menu / other game, not camera style.
 
     Long chain-of-thought rambles (Wait..., listing many titles) are not
-    image-grounded; they must not veto a sharp GTA panel.
+    image-grounded; they must not veto a sharp GTA panel. A short FAIL (d)
+    with no camera/trailer language is trusted.
     """
     r = reply or ""
     if len(r) > 400 or r.lower().count("wait") >= 1:
@@ -305,7 +306,7 @@ def gameplay_reject_is_real(reply):
             r"different game|another game|texas chain|other game|wrong game",
             r, re.I):
         return False
-    return bool(_REAL_D_REJECT.search(r))
+    return True
 
 
 def gate(media, times=(1.0, 3.0, 5.0), hook=None, hook_lines=None):
