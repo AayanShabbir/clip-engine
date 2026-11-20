@@ -8,6 +8,7 @@ EnvironmentFile=/home/zapitking/.config/clip-engine/secrets.env
 Environment=PYTHONPATH=/home/zapitking/code/clip-engine
 Environment=CLIP_ENGINE_HOME=/home/zapitking/clip-engine-data
 Environment=CLIP_ENGINE_SECRETS=/home/zapitking/.config/clip-engine/secrets.env
+Environment=CLIP_ENGINE_REQUIRE_HOME=1
 Environment=PUBLISH_DRYRUN=1
 Environment=POST_SPACING_MIN=60
 Environment=CLIP_ENGINE_SHADOW=1

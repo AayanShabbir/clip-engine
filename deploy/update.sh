@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
-cd /home/zapitking/code/clip-engine
+ROOT="${CLIP_ENGINE_ROOT:-/home/zapitking/code/clip-engine}"
+cd "$ROOT"
 git pull
 systemctl --user daemon-reload || true
-systemctl --user restart clip-live clip-worker clip-publisher clip-watchdog clip-uploader || true
+systemctl --user restart clip-live clip-worker clip-publisher clip-watchdog.timer || true

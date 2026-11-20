@@ -1,5 +1,5 @@
 [Unit]
-Description=clip-engine watchdog check (clip-worker, clip-publisher)
+Description=clip-engine watchdog check (clip-live, clip-worker, clip-publisher)
 After=network-online.target
 
 [Service]
@@ -9,6 +9,7 @@ EnvironmentFile=/home/zapitking/.config/clip-engine/secrets.env
 Environment=PYTHONPATH=/home/zapitking/code/clip-engine
 Environment=CLIP_ENGINE_HOME=/home/zapitking/clip-engine-data
 Environment=CLIP_ENGINE_SECRETS=/home/zapitking/.config/clip-engine/secrets.env
-Environment=CLIP_ENGINE_WATCH_SERVICES=clip-worker,clip-publisher
+Environment=CLIP_ENGINE_REQUIRE_HOME=1
+Environment=CLIP_ENGINE_WATCH_SERVICES=clip-live,clip-worker,clip-publisher
 ExecStart=/home/zapitking/code/gta-clipper/.venv/bin/python -u -m clip_engine watchdog
 WorkingDirectory=/home/zapitking/code/clip-engine
