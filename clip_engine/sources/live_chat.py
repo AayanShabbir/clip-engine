@@ -6,7 +6,7 @@ channels). One anonymous IRC connection (justinfan<rand>, read-only) reads
 every watched channel; per-channel 10 s buckets track message rate and
 laugh/hype tokens. A spike = token rate >= 4x that channel's rolling 10-min
 median AND >= 8 tokens in 10 s; 3-min cooldown per channel. Every watched
-channel records the live HLS (720p60 / best <= 1080p) into 10-second MPEG-TS
+channel records the live HLS (1080p60 / 1080p / best) into 10-second MPEG-TS
 segments in a ring that keeps the last 90 s; if more than 8 channels would
 record at once only the highest-viewer 8 do; CPU load + disk + ring size are
 logged each refresh. On a spike the window [spike-25 s, spike+8 s] is concat'd
@@ -207,7 +207,7 @@ def recorder_cmds(login):
               "-reset_timestamps", "1", "-strftime", "1", seg]
     return [["/home/zapitking/code/gta-clipper/.venv/bin/python", "-m",
              "streamlink_cli", "--stdout", f"twitch.tv/{login}",
-             "720p60,720p,best"], ffmpeg]
+             "1080p60,1080p,best"], ffmpeg]
 
 
 class Recorder:
@@ -366,6 +366,15 @@ def handle_spike(con, ch, spike_ts, stats, viewer_overlap=None):
     state.mark_clips(con, [row], "candidate")
     print(f"[sc-live] {cid}: window cut ({row['duration']:.1f}s); pipeline",
           flush=True)
+    if not run.source_usable(out):
+        state.mark_clips(con, [row], "dropped", reason="source too small")
+        print(f"[sc-live] {cid}: dropped source too small before whisper",
+              flush=True)
+        try:
+            os.remove(out)
+        except OSError:
+            pass
+        return None
     return run.process_one(con, row, assign.load_accounts(), src=out)
 
 

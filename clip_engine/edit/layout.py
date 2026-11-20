@@ -212,3 +212,10 @@ def gameplay_window(sw, sh, exclude_px, out_w, out_h, max_zoom=None):
         return None
     return x, y, w, h
 
+
+
+def fills_panel(sw, sh, max_zoom=None):
+    """True if a source of sw x sh can fill the gameplay panel at the zoom cap."""
+    game_h = config.H - int(config.H * config.SPLIT_FACE_FRAC)
+    return gameplay_window(sw, sh, (0, 0, 2, 2), config.W, game_h,
+                           max_zoom=max_zoom) is not None

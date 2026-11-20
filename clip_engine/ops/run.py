@@ -28,8 +28,34 @@ def now_iso():
     return datetime.now(timezone.utc).isoformat()
 
 
-def free_gb():
-    return shutil.disk_usage(config.ROOT).free / 1e9
+def free_gb(path=None):
+    path = path or config.WORK_DIR
+    os.makedirs(path, exist_ok=True)
+    return shutil.disk_usage(path).free / 1e9
+
+
+def probe_wh(src):
+    r = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "stream=width,height", "-of", "csv=p=0", src],
+        capture_output=True, text=True)
+    try:
+        w, h = (int(x) for x in r.stdout.strip().split(",")[:2])
+        return w, h
+    except ValueError:
+        return None, None
+
+
+def source_usable(src):
+    """Drop sources that cannot fill the gameplay panel at MAX_GAME_ZOOM.
+
+    Unreadable files (no ffprobe size) are left for later stages.
+    """
+    from clip_engine.edit import layout as facecam
+    w, h = probe_wh(src)
+    if not w or not h:
+        return True
+    return facecam.fills_panel(w, h)
 
 
 def download_clip(url, clip_id, streamer):
@@ -128,6 +154,12 @@ def score_one(con, clip_row, src=None):
     try:
         if src is None:
             src = download_clip(clip_row["url"], cid, streamer)
+        if not source_usable(src):
+            con.execute("UPDATE clips SET status='dropped', "
+                        "reason='source too small' WHERE id=?",
+                        (cid,)); con.commit()
+            print(f"[sc] {cid} dropped: source too small", flush=True)
+            return None, src
         status, score, detail = nsfw.gate(src)   # opennsfw2 + vision frames gate
         print(f"[sc] {cid}: nsfw {detail}", flush=True)
         if status != "ok":
